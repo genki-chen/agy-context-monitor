@@ -2,11 +2,15 @@
 
 The Protobuf reader, Antigravity SQLite field mappings, context accounting,
 cache and request analytics, and offline pricing baseline adapt portions of
-`agy-max` (v1.4.1, MIT). The reference files are `lib/protobuf.mjs`,
+[`agy-max`](https://github.com/wangbingnan136/agy-max) ([`v1.4.1`](https://github.com/wangbingnan136/agy-max/releases/tag/v1.4.1), MIT). The reference files are `lib/protobuf.mjs`,
 `lib/database.mjs`, `lib/context.mjs`, `lib/cache.mjs`, `lib/analytics.mjs`,
 `lib/dashboard.mjs`, and `lib/pricing.mjs`. The Usage Overview uses
 `lib/native-panels.js` as a design reference for the KPI charts, 53-week
 heatmap, model health timeline, and distribution rings.
+
+Note: The `bundled lib/vendor/agy-fast` attribution line below is preserved
+verbatim from the upstream `agy-max` license text; this extension does not
+bundle `lib/vendor/agy-fast`.
 
 ## agy-max license
 

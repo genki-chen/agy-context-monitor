@@ -3,10 +3,18 @@
   "displayName": "Antigravity Context & Cache Monitor",
   "description": "Track Antigravity context, prompt cache, performance, and estimated cost in VS Code.",
   "publisher": "genki-chen",
-  "version": "0.2.0",
+  "version": "0.2.1",
+  "author": "genki-chen <genki_chen@aliyun.com>",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/genki-chen/agy-context-monitor"
+  },
+  "bugs": {
+    "url": "https://github.com/genki-chen/agy-context-monitor/issues"
+  },
   "engines": {
-    "vscode": "^1.85.0"
+    "vscode": "^1.101.0"
   },
   "categories": ["Other"],
   "extensionKind": ["workspace"],
@@ -31,6 +39,7 @@
         "agyMonitor.appDataDir": {
           "type": "string",
           "default": "",
+          "scope": "machine",
           "description": "Antigravity data directory on the workspace extension host. An empty value uses ~/.gemini/antigravity."
         },
         "agyMonitor.pollIntervalMs": {

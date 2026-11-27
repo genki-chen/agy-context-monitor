@@ -9,7 +9,7 @@ const MODE_LABELS = {
 const STATUS_LABELS = {
   waiting: '等待 Antigravity 会话',
   'pinned-missing': '锁定的会话已删除或移动。可恢复自动追踪。',
-  'sqlite-unavailable': '当前 VS Code 扩展宿主缺少 node:sqlite。请使用含此模块的版本。',
+  'sqlite-unavailable': '当前 VS Code 扩展宿主缺少 node:sqlite，请升级至 VS Code 1.101 及以上版本（内置 Node 22+）。',
   locked: '会话数据库暂时被锁定，正在重试。',
   missing: '会话数据库暂不可用，正在重试。',
   'database-error': '无法读取 Antigravity 会话数据库。',

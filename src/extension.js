@@ -15,12 +15,20 @@ const PIN_KEY = 'agyMonitor.pinnedConversationId';
 const RESUME_LABEL = '恢复工作区自动追踪';
 let active;
 
+function expandHomeDir(rawPath, homeDir, pathApi = path) {
+  const windowsPrefix = rawPath.startsWith('~\\');
+  if (rawPath !== '~' && !rawPath.startsWith('~/') && !windowsPrefix) return rawPath;
+  const home = homeDir ?? os.homedir();
+  if (rawPath === '~') return home;
+  const subpath = rawPath.slice(2);
+  return pathApi.join(home, windowsPrefix ? subpath.replace(/\\/g, '/') : subpath);
+}
+
 function readConfig() {
   const settings = vscode.workspace.getConfiguration('agyMonitor');
   const value = settings.get('appDataDir', '');
   const configured = typeof value === 'string' ? value.trim() : '';
-  const appDataDir = configured === '~' || configured.startsWith('~/')
-    ? path.join(os.homedir(), configured.slice(2)) : configured;
+  const appDataDir = expandHomeDir(configured);
   const threshold = (key, fallback) => {
     const value = settings.get(key, fallback);
     return Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : fallback;
@@ -259,4 +267,4 @@ function deactivate() {
   active = undefined;
 }
 
-module.exports = { activate, deactivate };
+module.exports = { activate, deactivate, expandHomeDir };

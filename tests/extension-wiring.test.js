@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const Module = require('node:module');
@@ -183,6 +184,37 @@ async function waitFor(predicate) {
   assert(predicate(), 'expected change before the watcher or poll timeout');
 }
 
+test('declares the v0.2.1 release metadata and machine-scoped data directory', () => {
+  const manifest = require('../package.json');
+  assert.equal(manifest.version, '0.2.1');
+  assert.equal(manifest.engines.vscode, '^1.101.0');
+  assert.equal(manifest.author, 'genki-chen <genki_chen@aliyun.com>');
+  assert.deepEqual(manifest.repository, {
+    type: 'git',
+    url: 'https://github.com/genki-chen/agy-context-monitor',
+  });
+  assert.deepEqual(manifest.bugs, { url: 'https://github.com/genki-chen/agy-context-monitor/issues' });
+  assert.equal(Object.hasOwn(manifest, 'homepage'), false);
+  assert.equal(manifest.contributes.configuration.properties['agyMonitor.appDataDir'].scope, 'machine');
+});
+
+test('expands appDataDir home paths with POSIX and Windows path semantics', () => {
+  const { expandHomeDir } = loadExtension(mockVscode({}));
+  for (const [pathApi, home] of [
+    [path.posix, '/home/Test User'],
+    [path.win32, 'C:\\Users\\Test User'],
+  ]) {
+    assert.equal(expandHomeDir('~', home, pathApi), home);
+    const expected = pathApi.join(home, '.gemini', 'antigravity');
+    assert.equal(expandHomeDir('~/.gemini/antigravity', home, pathApi), expected);
+    assert.equal(expandHomeDir('~\\.gemini\\antigravity', home, pathApi), expected);
+    const absolute = pathApi.join(home, 'App Data', 'antigravity');
+    const relative = pathApi.join('App Data', 'antigravity');
+    assert.equal(expandHomeDir(absolute, home, pathApi), absolute);
+    assert.equal(expandHomeDir(relative, home, pathApi), relative);
+  }
+});
+
 test('activates remotely, updates the Webview with safe text, and refreshes live WAL changes', async t => {
   const data = tempData(t);
   const primary = path.join(data.directory, 'primary');
@@ -302,6 +334,8 @@ test('restores the pinned ID, applies configuration changes, and reacts to works
   t.after(() => extension.deactivate());
   extension.activate(context);
   assert.match(vscode.statusBars[0].text, /^\$\(pin\) Argon/);
+  t.mock.method(os, 'homedir', () => path.dirname(data.directory));
+  settings.appDataDir = '~\\' + path.basename(data.directory);
   settings.statusBarAlignment = 'left';
   settings.statusBarClickAction = 'selectSession';
   vscode.configuration.fire({ affectsConfiguration: key => key === 'agyMonitor' });
