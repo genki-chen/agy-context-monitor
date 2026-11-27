@@ -1,0 +1,76 @@
+{
+  "name": "agy-context-monitor",
+  "displayName": "Antigravity Context & Cache Monitor",
+  "description": "Track Antigravity context, prompt cache, performance, and estimated cost in VS Code.",
+  "publisher": "genki-chen",
+  "version": "0.1.0",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": ["Other"],
+  "extensionKind": ["workspace"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./src/extension.js",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "package": "python3 scripts/package-vsix.py"
+  },
+  "dependencies": {},
+  "contributes": {
+    "commands": [
+      { "command": "agyMonitor.showDetails", "title": "Antigravity Monitor: Show Context & Cache Details" },
+      { "command": "agyMonitor.selectSession", "title": "Antigravity Monitor: Select / Pin Session" },
+      { "command": "agyMonitor.resetAutoTrack", "title": "Antigravity Monitor: Resume Auto-Track Latest in Workspace" },
+      { "command": "agyMonitor.refresh", "title": "Antigravity Monitor: Refresh Now" }
+    ],
+    "configuration": {
+      "title": "Antigravity Monitor",
+      "properties": {
+        "agyMonitor.appDataDir": {
+          "type": "string",
+          "default": "",
+          "description": "Antigravity data directory on the workspace extension host. An empty value uses ~/.gemini/antigravity."
+        },
+        "agyMonitor.pollIntervalMs": {
+          "type": "number",
+          "default": 2000,
+          "minimum": 500,
+          "description": "Polling interval for session and cache updates in milliseconds."
+        },
+        "agyMonitor.fallbackToGlobal": {
+          "type": "boolean",
+          "default": true,
+          "description": "Track the latest session globally when no workspace session matches."
+        },
+        "agyMonitor.includeSubagents": {
+          "type": "boolean",
+          "default": false,
+          "description": "Include subagent sessions in auto-tracking and the session picker."
+        },
+        "agyMonitor.statusBarClickAction": {
+          "type": "string",
+          "enum": ["showDetails", "selectSession"],
+          "default": "showDetails",
+          "description": "Command invoked by clicking the status bar item."
+        },
+        "agyMonitor.statusBarAlignment": {
+          "type": "string",
+          "enum": ["right", "left"],
+          "default": "right",
+          "description": "Side of the VS Code status bar used by the monitor."
+        },
+        "agyMonitor.warnThresholdPercent": {
+          "type": "number",
+          "default": 75,
+          "description": "Context utilization at which the status bar shows a warning."
+        },
+        "agyMonitor.criticalThresholdPercent": {
+          "type": "number",
+          "default": 90,
+          "description": "Context utilization at which the status bar shows an error color."
+        }
+      }
+    }
+  }
+}

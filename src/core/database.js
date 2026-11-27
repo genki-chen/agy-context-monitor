@@ -1,0 +1,281 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { fields, first, nested, string, milliseconds, packedVarints } = require('./protobuf');
+
+let DatabaseSync;
+try {
+  ({ DatabaseSync } = require('node:sqlite'));
+} catch {
+  // Hosts without SQLite can still activate and show a diagnostic.
+}
+
+const MAX_CACHE_ENTRIES = 64;
+const conversationCache = new Map();
+const identityCache = new Map();
+const summaryCache = new Map();
+const retrySignal = new Int32Array(new SharedArrayBuffer(4));
+
+function statFile(filename) {
+  try {
+    const stat = fs.statSync(filename);
+    return stat.isFile() ? stat : null;
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    throw error;
+  }
+}
+
+function databaseFiles(filename) {
+  const db = statFile(filename);
+  const wal = statFile(filename + '-wal');
+  return {
+    exists: Boolean(db),
+    activityMs: Math.max(db?.mtimeMs ?? 0, wal?.mtimeMs ?? 0),
+    stamp: [db, wal].map(stat => stat ? stat.mtimeMs + ':' + stat.size : '').join('|'),
+  };
+}
+
+function databaseStamp(filename) {
+  return databaseFiles(filename).stamp;
+}
+
+function conversationPath(appDataDir, conversationId) {
+  if (typeof conversationId !== 'string' || !conversationId ||
+      /[/\\\0]/.test(conversationId) || ['.', '..'].includes(conversationId)) return null;
+  return path.join(appDataDir, 'conversations', conversationId + '.db');
+}
+
+// Field numbers follow the agy-max database reader and Antigravity descriptors.
+function decodeGeneration(bytes) {
+  const generation = fields(bytes);
+  const chat = nested(generation, 1);
+  const planExecute = nested(nested(generation, 3), 60);
+  const usage = nested(chat, 4);
+  const context = nested(nested(chat, 9), 10);
+  const breakdown = nested(context, 3);
+  const modelEnum = first(chat, 3, 0) || null;
+  const executionModelEnum = first(planExecute, 1, 0) || null;
+  const inputTokens = first(usage, 2, 0);
+  const cacheReadTokens = first(usage, 5, 0);
+  const requestEntry = (chat.get(20) ?? []).map(fields)
+    .find(entry => string(entry, 1) === 'request_id');
+  const maxTokens = first(context, 4, 0);
+  return {
+    executionId: string(generation, 4),
+    error: string(generation, 5),
+    stepIndices: (generation.get(2) ?? []).flatMap(value =>
+      typeof value === 'number' ? [value] : packedVarints(value)),
+    modelName: string(chat, 21) || string(chat, 19),
+    modelEnum,
+    executionModelEnum,
+    role: executionModelEnum ? (modelEnum === executionModelEnum ? 'execution' : 'planner') : '',
+    providerInputTokens: usage.has(2) || usage.has(5) ? inputTokens + cacheReadTokens : null,
+    inputTokens,
+    cacheReadTokens,
+    outputTokens: first(usage, 3, 0),
+    thinkingTokens: first(usage, 9, 0),
+    responseTokens: first(usage, 10, 0),
+    requestId: requestEntry ? string(requestEntry, 2) : '',
+    retries: first(chat, 14, 0),
+    retryErrors: (chat.get(17) ?? []).map(bytes => string(fields(bytes), 3)).filter(Boolean),
+    ttftMs: milliseconds(first(chat, 11)),
+    streamingMs: milliseconds(first(chat, 12)),
+    context: maxTokens > 0 ? {
+      usedTokens: first(context, 1, 0),
+      maxTokens,
+      categories: (breakdown.get(1) ?? []).map((bytes, index) => {
+        const group = fields(bytes);
+        return {
+          key: 'group-' + index,
+          label: string(group, 1),
+          tokens: first(group, 4, 0),
+          children: (group.get(5) ?? []).map(bytes => {
+            const child = fields(bytes);
+            return { label: string(child, 1), tokens: first(child, 3, 0) };
+          }),
+          tone: 'active',
+        };
+      }),
+    } : null,
+  };
+}
+
+function sqliteError(error, primaryCodes, names) {
+  return primaryCodes.includes(error?.errcode & 0xff) ||
+    names.some(name => error?.code === name || error?.code?.startsWith(name + '_'));
+}
+
+function isLockError(error) {
+  return sqliteError(error, [5, 6], ['SQLITE_BUSY', 'SQLITE_LOCKED']);
+}
+
+function isReadOnlyMount(filename) {
+  try {
+    fs.accessSync(path.dirname(fs.realpathSync(filename)), fs.constants.W_OK);
+    return false;
+  } catch (error) {
+    return error.code === 'EROFS';
+  }
+}
+
+function readOnce(filename, read) {
+  const db = new DatabaseSync(filename, { readOnly: true });
+  try {
+    db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000;');
+    db.exec('BEGIN');
+    return read(db);
+  } finally {
+    db.close();
+  }
+}
+
+function readWithRetry(filename, stamp, read) {
+  for (const delay of [0, 15, 35]) {
+    if (delay) Atomics.wait(retrySignal, 0, 0, delay);
+    try {
+      return { status: 'ok', stamp, immutable: false, ...readOnce(filename, read) };
+    } catch (error) {
+      if (isLockError(error)) continue;
+      if (sqliteError(error, [14], ['SQLITE_CANTOPEN']) && isReadOnlyMount(filename)) {
+        const uri = pathToFileURL(filename).href + '?mode=ro&immutable=1';
+        try {
+          return { status: 'ok', stamp, immutable: true, ...readOnce(uri, read) };
+        } catch (immutableError) {
+          return { status: 'database-error', stamp, error: immutableError.message };
+        }
+      }
+      return { status: 'database-error', stamp, error: error.message };
+    }
+  }
+  return { status: 'locked', stamp };
+}
+
+function cachedRead(cache, filename, read) {
+  if (!DatabaseSync) return { status: 'sqlite-unavailable' };
+  if (!filename) return { status: 'missing' };
+  let files;
+  try {
+    files = databaseFiles(filename);
+  } catch (error) {
+    return { status: 'database-error', error: error.message };
+  }
+  const previous = cache.get(filename);
+  cache.delete(filename);
+  if (!files.exists) return { status: 'missing', stamp: files.stamp };
+  const value = previous?.stamp === files.stamp
+    ? previous : readWithRetry(filename, files.stamp, read);
+  if (value.status === 'ok') {
+    cache.set(filename, value);
+    if (cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
+  }
+  return value;
+}
+
+function tableNames(db) {
+  return new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all()
+    .map(row => row.name));
+}
+
+function decodedRows(rows, decode) {
+  const result = [];
+  for (const row of rows) {
+    try {
+      result.push({ index: row.idx, ...decode(row.data) });
+    } catch {
+      // Keep the other rows when a protobuf record is incomplete.
+    }
+  }
+  return result;
+}
+
+function readIdentity(db, tables) {
+  let workspaceUri = '';
+  if (tables.has('trajectory_metadata_blob')) {
+    const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
+    try {
+      const top = fields(row?.data);
+      const workspace = nested(top, 1);
+      workspaceUri = [string(workspace, 1), string(workspace, 3), string(top, 7)]
+        .find(uri => uri.startsWith('file://')) ?? '';
+    } catch {
+      // Metadata may be incomplete while a conversation is starting.
+    }
+  }
+  const trajectory = tables.has('trajectory_meta')
+    ? db.prepare('SELECT * FROM trajectory_meta LIMIT 1').get() : null;
+  return {
+    workspaceUri,
+    source: trajectory?.source ?? null,
+    trajectoryType: trajectory?.trajectory_type ?? null,
+  };
+}
+
+function readSteps(db, tables) {
+  const times = new Map();
+  const checkpoints = [];
+  if (tables.has('steps')) {
+    const hasType = db.prepare('PRAGMA table_info(steps)').all()
+      .some(column => column.name === 'step_type');
+    const query = hasType
+      ? 'SELECT idx, step_type, metadata FROM steps ORDER BY idx'
+      : 'SELECT idx, metadata FROM steps ORDER BY idx';
+    for (const row of db.prepare(query).iterate()) {
+      const isCheckpoint = row.step_type === 23;
+      let summaryTokens = 0;
+      try {
+        const metadata = fields(row.metadata);
+        if (isCheckpoint) {
+          const usage = metadata.has(9) ? nested(metadata, 9) : nested(nested(metadata, 28), 2);
+          summaryTokens = first(usage, 10, 0) || first(usage, 3, 0);
+        }
+        times.set(row.idx, {
+          createdMs: milliseconds(first(metadata, 1)),
+          viewableMs: milliseconds(first(metadata, 6)),
+          finishedMs: milliseconds(first(metadata, 7)),
+          completedMs: milliseconds(first(metadata, 8)),
+          startedMs: milliseconds(first(metadata, 32)),
+        });
+      } catch {
+        // Preserve the checkpoint index even when its usage or timing is absent.
+      }
+      if (isCheckpoint) checkpoints.push({ stepIndex: row.idx, summaryTokens });
+    }
+  }
+  return { times, checkpoints, checkpointSteps: checkpoints.map(checkpoint => checkpoint.stepIndex) };
+}
+
+function readConversationDb(appDataDir, conversationId) {
+  return cachedRead(conversationCache, conversationPath(appDataDir, conversationId), db => {
+    const tables = tableNames(db);
+    const generations = tables.has('gen_metadata')
+      ? decodedRows(db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx').iterate(),
+        decodeGeneration) : [];
+    const executions = tables.has('executor_metadata')
+      ? decodedRows(db.prepare('SELECT idx, data FROM executor_metadata ORDER BY idx').iterate(), bytes => {
+        const metadata = fields(bytes);
+        return { terminationReason: first(metadata, 1, 0), stepIndex: first(metadata, 3, -1) };
+      }) : [];
+    return { generations, executions, ...readSteps(db, tables), ...readIdentity(db, tables) };
+  });
+}
+
+function readConversationIdentity(appDataDir, conversationId) {
+  return cachedRead(identityCache, conversationPath(appDataDir, conversationId),
+    db => readIdentity(db, tableNames(db)));
+}
+
+function readConversationSummaries(appDataDir) {
+  return cachedRead(summaryCache, path.join(appDataDir, 'conversation_summaries.db'), db => {
+    const query = db.prepare('SELECT * FROM conversation_summaries');
+    query.setReadBigInts(true);
+    return { summaries: query.all() };
+  });
+}
+
+module.exports = {
+  sqliteAvailable: Boolean(DatabaseSync), databaseStamp, databaseFiles, conversationPath,
+  decodeGeneration, readConversationDb, readConversationIdentity, readConversationSummaries,
+};

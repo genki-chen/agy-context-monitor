@@ -1,0 +1,181 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { fileURLToPath } = require('node:url');
+const { sqliteAvailable, conversationPath, databaseFiles,
+  readConversationSummaries, readConversationIdentity } = require('./database');
+
+const RUNNING = 'CASCADE_RUN_STATUS_RUNNING';
+const CLOSE_ACTIVITY_MS = 1000;
+
+function normalizeWorkspacePath(value) {
+  const uri = value?.uri ?? value;
+  let filename = uri;
+  if (typeof uri === 'object' && uri) {
+    if (uri.scheme && !['file', 'vscode-remote'].includes(uri.scheme)) return null;
+    filename = uri.fsPath;
+  }
+  if (typeof filename !== 'string' || !filename.trim() || filename.includes('\0')) return null;
+  try {
+    if (/^file:/i.test(filename)) filename = fileURLToPath(filename);
+    else if (/^\w[\w+.-]*:\/\//.test(filename)) return null;
+    const absolute = path.resolve(filename);
+    try {
+      return fs.realpathSync(absolute);
+    } catch {
+      return absolute;
+    }
+  } catch {
+    return null;
+  }
+}
+
+function workspaceUris(value) {
+  if (Array.isArray(value)) return value;
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function timestampMs(value) {
+  if (typeof value === 'string' && value.trim().startsWith('{')) {
+    try {
+      const { seconds, nanos } = JSON.parse(value);
+      const parsed = Number(seconds) * 1000 + Number(nanos ?? 0) / 1e6;
+      return Number.isFinite(new Date(parsed).getTime()) ? parsed : 0;
+    } catch {
+      return 0;
+    }
+  }
+  if (value == null || value === '') return 0;
+  const numeric = Number(value);
+  if (Number.isFinite(numeric)) {
+    if (numeric <= 0) return 0;
+    if (numeric >= 1e17) return numeric / 1e6;
+    if (numeric >= 1e14) return numeric / 1e3;
+    return numeric < 1e11 ? numeric * 1000 : numeric;
+  }
+  return typeof value === 'string' ? Date.parse(value) || 0 : 0;
+}
+
+function matchWorkspace(uris, workspacePaths) {
+  const candidatePaths = uris.map(normalizeWorkspacePath).filter(Boolean);
+  let matched = 'none';
+  for (const candidate of candidatePaths) {
+    for (const workspace of workspacePaths) {
+      if (candidate === workspace) return 'exact';
+      if (isChild(candidate, workspace) || isChild(workspace, candidate)) matched = 'related';
+    }
+  }
+  return matched;
+}
+
+function isChild(child, parent) {
+  const relative = path.relative(parent, child);
+  return relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
+function candidate(appDataDir, id, summary, workspacePaths, includeSubagents) {
+  const filename = conversationPath(appDataDir, id);
+  if (!filename) return null;
+  const files = databaseFiles(filename);
+  if (!files.exists) return null;
+  const nestingDepth = Math.max(0, Number(summary?.nesting_depth) || 0);
+  if (!includeSubagents && nestingDepth > 0) return null;
+  const uris = workspaceUris(summary?.workspace_uris).filter(uri => typeof uri === 'string' && uri);
+  const identity = uris.length ? null : readConversationIdentity(appDataDir, id);
+  if (identity?.workspaceUri) uris.push(identity.workspaceUri);
+  if (!includeSubagents && !summary && /sub[_ -]?agent/i.test(String(identity?.source ?? '') +
+      ' ' + String(identity?.trajectoryType ?? ''))) return null;
+  return {
+    conversationId: id, title: summary?.title || '', preview: summary?.preview || '',
+    status: summary?.status || '', stepCount: summary?.step_count == null ? null : Number(summary.step_count), nestingDepth,
+    parentConversationId: summary?.parent_conversation_id || null,
+    lastUserInputMs: timestampMs(summary?.last_user_input_time) || null,
+    activityMs: Math.max(files.activityMs, timestampMs(summary?.last_modified_time)),
+    workspaceUris: uris, matchKind: matchWorkspace(uris, workspacePaths),
+  };
+}
+
+function recentFirst(candidates) {
+  candidates.sort((a, b) => b.activityMs - a.activityMs || a.conversationId.localeCompare(b.conversationId));
+  const sorted = [];
+  for (let start = 0; start < candidates.length;) {
+    let end = start + 1;
+    while (end < candidates.length && candidates[start].activityMs - candidates[end].activityMs <= CLOSE_ACTIVITY_MS) end++;
+    const group = candidates.slice(start, end);
+    sorted.push(...group.filter(session => session.status === RUNNING),
+      ...group.filter(session => session.status !== RUNNING));
+    start = end;
+  }
+  return sorted;
+}
+
+function summarize(appDataDir) {
+  const result = readConversationSummaries(appDataDir);
+  return new Map((result.summaries ?? []).map(summary => [summary.conversation_id, summary]));
+}
+
+function workspacePaths(folders) {
+  return [...new Set(folders.map(normalizeWorkspacePath).filter(Boolean))];
+}
+
+function listSessionCandidates(appDataDir, { workspaceFolders = [], includeSubagents = false } = {}) {
+  const empty = { candidates: [], workspace: [], other: [] };
+  if (!sqliteAvailable) return { ...empty, status: 'sqlite-unavailable' };
+  let names;
+  try {
+    names = fs.readdirSync(path.join(appDataDir, 'conversations'));
+  } catch (error) {
+    const missing = error.code === 'ENOENT' || error.code === 'ENOTDIR';
+    return { ...empty, status: missing ? 'waiting' : 'database-error' };
+  }
+  const summaries = summarize(appDataDir);
+  const folders = workspacePaths(workspaceFolders);
+  const sessions = [];
+  let unreadable = false;
+  for (const name of names) {
+    if (!name.endsWith('.db')) continue;
+    const id = name.slice(0, -3);
+    try {
+      const entry = candidate(appDataDir, id, summaries.get(id), folders, includeSubagents);
+      if (entry) sessions.push(entry);
+    } catch {
+      unreadable = true;
+    }
+  }
+  const exact = recentFirst(sessions.filter(session => session.matchKind === 'exact'));
+  const related = recentFirst(sessions.filter(session => session.matchKind === 'related'));
+  const workspace = [...exact, ...related];
+  const other = recentFirst(sessions.filter(session => session.matchKind === 'none'));
+  return {
+    status: sessions.length ? 'ok' : unreadable ? 'database-error' : 'waiting',
+    candidates: [...workspace, ...other], workspace, other,
+  };
+}
+
+function trackSession(appDataDir, { workspaceFolders = [], pinnedId, fallbackToGlobal = true,
+  includeSubagents = false } = {}) {
+  if (!sqliteAvailable) return { status: 'sqlite-unavailable', session: null };
+  if (pinnedId) {
+    try {
+      const session = candidate(appDataDir, pinnedId, summarize(appDataDir).get(pinnedId),
+        workspacePaths(workspaceFolders), true);
+      return session ? { status: 'ok', session: { ...session, matchKind: 'pinned' } }
+        : { status: 'pinned-missing', session: null };
+    } catch {
+      return { status: 'database-error', session: null };
+    }
+  }
+  const catalog = listSessionCandidates(appDataDir, { workspaceFolders, includeSubagents });
+  if (catalog.status !== 'ok') return { status: catalog.status, session: null };
+  if (catalog.workspace.length) return { status: 'ok', session: catalog.workspace[0] };
+  if (!fallbackToGlobal || !catalog.other.length) return { status: 'waiting', session: null };
+  return { status: 'ok', session: { ...catalog.other[0], matchKind: 'global-fallback' } };
+}
+
+module.exports = { normalizeWorkspacePath, listSessionCandidates, trackSession };
