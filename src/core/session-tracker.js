@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
-const { sqliteAvailable, conversationPath, databaseFiles,
+const { sqliteAvailable, conversationPath, databaseFiles, listConversationFiles,
   readConversationSummaries, readConversationIdentity } = require('./database');
 
 const RUNNING = 'CASCADE_RUN_STATUS_RUNNING';
@@ -85,16 +85,18 @@ function candidate(appDataDir, id, summary, workspacePaths, includeSubagents) {
   const files = databaseFiles(filename);
   if (!files.exists) return null;
   const nestingDepth = Math.max(0, Number(summary?.nesting_depth) || 0);
-  if (!includeSubagents && nestingDepth > 0) return null;
+  const summarySubagent = nestingDepth > 0 || Boolean(summary?.parent_conversation_id);
+  if (!includeSubagents && summarySubagent) return null;
   const uris = workspaceUris(summary?.workspace_uris).filter(uri => typeof uri === 'string' && uri);
-  const identity = uris.length ? null : readConversationIdentity(appDataDir, id);
-  if (identity?.workspaceUri) uris.push(identity.workspaceUri);
-  if (!includeSubagents && !summary && /sub[_ -]?agent/i.test(String(identity?.source ?? '') +
-      ' ' + String(identity?.trajectoryType ?? ''))) return null;
+  const identity = readConversationIdentity(appDataDir, id);
+  if (!uris.length && identity.workspaceUri) uris.push(identity.workspaceUri);
+  const isSubagent = summarySubagent || Boolean(identity.hasParentReference) ||
+    (!summary && /sub[_ -]?agent/i.test([identity.source, identity.trajectoryType].join(' ')));
+  if (!includeSubagents && isSubagent) return null;
   return {
     conversationId: id, title: summary?.title || '', preview: summary?.preview || '',
     status: summary?.status || '', stepCount: summary?.step_count == null ? null : Number(summary.step_count), nestingDepth,
-    parentConversationId: summary?.parent_conversation_id || null,
+    isSubagent, parentConversationId: summary?.parent_conversation_id || identity.parentConversationId || null,
     lastUserInputMs: timestampMs(summary?.last_user_input_time) || null,
     activityMs: Math.max(files.activityMs, timestampMs(summary?.last_modified_time)),
     workspaceUris: uris, matchKind: matchWorkspace(uris, workspacePaths),
@@ -129,7 +131,7 @@ function listSessionCandidates(appDataDir, { workspaceFolders = [], includeSubag
   if (!sqliteAvailable) return { ...empty, status: 'sqlite-unavailable' };
   let names;
   try {
-    names = fs.readdirSync(path.join(appDataDir, 'conversations'));
+    names = listConversationFiles(appDataDir);
   } catch (error) {
     const missing = error.code === 'ENOENT' || error.code === 'ENOTDIR';
     return { ...empty, status: missing ? 'waiting' : 'database-error' };
@@ -139,7 +141,6 @@ function listSessionCandidates(appDataDir, { workspaceFolders = [], includeSubag
   const sessions = [];
   let unreadable = false;
   for (const name of names) {
-    if (!name.endsWith('.db')) continue;
     const id = name.slice(0, -3);
     try {
       const entry = candidate(appDataDir, id, summaries.get(id), folders, includeSubagents);
@@ -164,7 +165,7 @@ function trackSession(appDataDir, { workspaceFolders = [], pinnedId, fallbackToG
   if (pinnedId) {
     try {
       const session = candidate(appDataDir, pinnedId, summarize(appDataDir).get(pinnedId),
-        workspacePaths(workspaceFolders), true);
+        workspacePaths(workspaceFolders), includeSubagents);
       return session ? { status: 'ok', session: { ...session, matchKind: 'pinned' } }
         : { status: 'pinned-missing', session: null };
     } catch {
@@ -178,4 +179,4 @@ function trackSession(appDataDir, { workspaceFolders = [], pinnedId, fallbackToG
   return { status: 'ok', session: { ...catalog.other[0], matchKind: 'global-fallback' } };
 }
 
-module.exports = { normalizeWorkspacePath, listSessionCandidates, trackSession };
+module.exports = { normalizeWorkspacePath, listSessionCandidates, trackSession, workspaceUris, workspacePaths, matchWorkspace };

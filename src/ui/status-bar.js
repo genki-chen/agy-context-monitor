@@ -76,7 +76,7 @@ function makeTooltip(vscode, state) {
     line('估算费用', asUsd(report.estimatedCostUsd));
   }
   tooltip.appendMarkdown('\n[打开详情](command:agyMonitor.showDetails) · ' +
-    '[切换会话](command:agyMonitor.selectSession) · [刷新](command:agyMonitor.refresh)');
+    '[用量概览](command:agyMonitor.showOverview) · [切换会话](command:agyMonitor.selectSession) · [刷新](command:agyMonitor.refresh)');
   if (session?.matchKind === 'pinned' || status === 'pinned-missing') {
     tooltip.appendMarkdown(' · [恢复自动追踪](command:agyMonitor.resetAutoTrack)');
   }

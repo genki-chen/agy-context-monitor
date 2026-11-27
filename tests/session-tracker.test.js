@@ -8,7 +8,8 @@ const { pathToFileURL } = require('node:url');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const { normalizeWorkspacePath, listSessionCandidates, trackSession } = require('../src/core/session-tracker');
-const { readConversationDb, readConversationSummaries, databaseStamp } = require('../src/core/database');
+const { readConversationDb, readConversationIdentity, readConversationSummaries,
+  databaseStamp, databaseFiles } = require('../src/core/database');
 const { message, tempData } = require('./fixtures');
 
 const at = Date.UTC(2026, 10, 1);
@@ -105,6 +106,61 @@ test('ranks near-time running sessions, accepts summary timestamp units, and fil
   assert.equal(trackSession(data.directory, options).session.conversationId, 'idle');
 });
 
+test('filters database-only subagents and summary parent IDs, including historical rows with no workspace URI', t => {
+  const data = tempData(t);
+  const parent = '18f6ae43-38f9-43a9-b36c-b19052de16a8';
+  const trajectory = 'c844172c-d4f1-41f1-8c13-e44c71b6a77b';
+  data.conversation(parent, { uri: asUri(data.directory) });
+  const child = data.conversation('child');
+  child.addParentReference(1, [1, trajectory], [6, parent]);
+  child.addParentReference(2, [1, parent]);
+  const legacy = data.conversation('legacy');
+  legacy.addParentReference(1, [1, parent]);
+  const incomplete = data.conversation('incomplete');
+  incomplete.addParentReference(1, [6, 'incomplete']);
+  data.conversation('summary-only');
+  data.conversation('summary-and-reference').addParentReference(1, [6, parent]);
+  const summaries = data.summaries();
+  summaries.insert(parent, { workspaces: [asUri(data.directory)] });
+  summaries.insert('summary-only', { parent });
+  summaries.insert('summary-and-reference', { workspaces: [asUri(data.directory)] });
+
+  const options = { workspaceFolders: [data.directory] };
+  assert.deepEqual(listSessionCandidates(data.directory, options).candidates.map(session => session.conversationId), [parent]);
+  const catalog = listSessionCandidates(data.directory, { ...options, includeSubagents: true });
+  assert.equal(catalog.candidates.length, 6);
+  const children = catalog.candidates.filter(session => session.isSubagent);
+  assert.equal(children.length, 5);
+  assert.equal(children.find(session => session.conversationId === 'child').parentConversationId, parent);
+  assert.equal(children.find(session => session.conversationId === 'incomplete').parentConversationId, null);
+  assert.equal(readConversationIdentity(data.directory, 'child').parentReferenceCount, 2);
+  assert.equal(readConversationIdentity(data.directory, 'legacy').parentConversationId, parent);
+});
+
+test('idle scans leave WAL files untouched and ignore empty WAL timestamps', t => {
+  const data = tempData(t);
+  const { filename, close } = data.conversation('old idle #', { wal: true });
+  const summaries = data.summaries({ wal: true });
+  close();
+  summaries.close();
+  touch(filename, at);
+  const wal = filename + '-wal';
+  assert.equal(fs.existsSync(wal), false);
+  const stamp = databaseStamp(filename);
+  assert.equal(listSessionCandidates(data.directory).candidates[0].activityMs, at);
+  assert.equal(readConversationDb(data.directory, 'old idle #').immutable, false);
+  assert.equal(fs.existsSync(wal), false);
+  assert.equal(fs.existsSync(summaries.filename + '-wal'), false);
+
+  fs.writeFileSync(wal, '');
+  touch(wal, at + 30000);
+  assert.deepEqual(databaseFiles(filename), { exists: true, walSize: 0, activityMs: at, stamp });
+  const newer = data.conversation('newer');
+  touch(newer.filename, at + 10000);
+  assert.equal(trackSession(data.directory).session.conversationId, 'newer');
+  assert.equal(fs.statSync(wal).mtimeMs, at + 30000);
+});
+
 test('waits or falls back globally and respects a pinned session until removal', t => {
   const data = tempData(t);
   const old = data.conversation('old');
@@ -170,7 +226,7 @@ test('retries locks at query time and limits immutable fallback to read-only mou
     return loadWith('../src/core/database', new Map([
       ['node:sqlite', () => ({ DatabaseSync })],
       ['node:fs', () => mockFs],
-    ])).readConversationSummaries(data.directory);
+    ])).readConversationSummaries(data.directory, { preferImmutableWhenIdle: false });
   };
   assert.equal(openDatabase([5, 6], 'EACCES').status, 'ok');
   assert.deepEqual(calls, [filename, filename, filename]);
@@ -179,6 +235,35 @@ test('retries locks at query time and limits immutable fallback to read-only mou
   assert.deepEqual(calls, [filename, filename, filename]);
   assert.equal(openDatabase([14], 'EACCES').status, 'database-error');
   assert.deepEqual(calls, [filename]);
+  assert.equal(openDatabase([14], 'EROFS').immutable, false);
+  assert.deepEqual(calls, [filename, asUri(filename) + '?mode=ro&immutable=1']);
+  fs.writeFileSync(filename + '-wal', 'pending');
   assert.equal(openDatabase([14], 'EROFS').immutable, true);
   assert.deepEqual(calls, [filename, asUri(filename) + '?mode=ro&immutable=1']);
+});
+
+test('retries an idle snapshot through normal SQLite when the WAL appears or the snapshot fails', t => {
+  const data = tempData(t);
+  for (const changeWal of [true, false]) {
+    const id = changeWal ? 'write-race' : 'snapshot-error';
+    const { filename } = data.conversation(id);
+    const calls = [];
+    const DatabaseSync = class {
+      constructor(name) {
+        calls.push(name);
+        if (name === filename) return;
+        if (changeWal) fs.writeFileSync(filename + '-wal', 'pending');
+        else throw new Error('snapshot failed');
+      }
+      exec() {}
+      prepare() { return { all: () => [] }; }
+      close() {}
+    };
+    const db = loadWith('../src/core/database', new Map([['node:sqlite', () => ({ DatabaseSync })]]));
+    const identity = db.readConversationIdentity(data.directory, id);
+    assert.equal(identity.status, 'ok');
+    assert.equal(identity.immutable, false);
+    assert.equal(identity.stamp, databaseStamp(filename));
+    assert.deepEqual(calls, [asUri(filename) + '?mode=ro&immutable=1', filename]);
+  }
 });

@@ -31,10 +31,12 @@ function statFile(filename) {
 function databaseFiles(filename) {
   const db = statFile(filename);
   const wal = statFile(filename + '-wal');
+  const walSize = wal?.size ?? 0;
   return {
     exists: Boolean(db),
-    activityMs: Math.max(db?.mtimeMs ?? 0, wal?.mtimeMs ?? 0),
-    stamp: [db, wal].map(stat => stat ? stat.mtimeMs + ':' + stat.size : '').join('|'),
+    walSize,
+    activityMs: Math.max(db?.mtimeMs ?? 0, walSize > 0 ? wal.mtimeMs : 0),
+    stamp: (db ? db.mtimeMs + ':' + db.size : '') + '|' + (walSize > 0 ? wal.mtimeMs + ':' + walSize : '0'),
   };
 }
 
@@ -46,6 +48,16 @@ function conversationPath(appDataDir, conversationId) {
   if (typeof conversationId !== 'string' || !conversationId ||
       /[/\\\0]/.test(conversationId) || ['.', '..'].includes(conversationId)) return null;
   return path.join(appDataDir, 'conversations', conversationId + '.db');
+}
+
+function listConversationFiles(appDataDir) {
+  const directory = path.resolve(appDataDir, 'conversations');
+  const names = fs.readdirSync(directory).filter(name => name.endsWith('.db'));
+  const present = new Set(names);
+  for (const filename of identityCache.keys()) {
+    if (path.dirname(filename) !== directory || !present.has(path.basename(filename))) identityCache.delete(filename);
+  }
+  return names;
 }
 
 // Field numbers follow the agy-max database reader and Antigravity descriptors.
@@ -132,17 +144,32 @@ function readOnce(filename, read) {
   }
 }
 
-function readWithRetry(filename, stamp, read) {
+function readWithRetry(filename, files, read, preferImmutableWhenIdle) {
+  const uri = pathToFileURL(filename).href + '?mode=ro&immutable=1';
+  if (preferImmutableWhenIdle && !files.walSize) {
+    try {
+      const value = readOnce(uri, read);
+      const current = databaseFiles(filename);
+      if (!current.exists) return { status: 'missing', stamp: current.stamp };
+      if (current.stamp === files.stamp) {
+        return { status: 'ok', stamp: files.stamp, immutable: false, ...value };
+      }
+      files = current;
+    } catch {
+      // A writer can start while the immutable snapshot is being read.
+    }
+  }
+  const { stamp } = files;
   for (const delay of [0, 15, 35]) {
     if (delay) Atomics.wait(retrySignal, 0, 0, delay);
     try {
       return { status: 'ok', stamp, immutable: false, ...readOnce(filename, read) };
     } catch (error) {
       if (isLockError(error)) continue;
-      if (sqliteError(error, [14], ['SQLITE_CANTOPEN']) && isReadOnlyMount(filename)) {
-        const uri = pathToFileURL(filename).href + '?mode=ro&immutable=1';
+      if (sqliteError(error, [8, 14], ['SQLITE_READONLY', 'SQLITE_CANTOPEN']) && isReadOnlyMount(filename)) {
         try {
-          return { status: 'ok', stamp, immutable: true, ...readOnce(uri, read) };
+          const immutable = databaseFiles(filename).walSize > 0;
+          return { status: 'ok', stamp, immutable, ...readOnce(uri, read) };
         } catch (immutableError) {
           return { status: 'database-error', stamp, error: immutableError.message };
         }
@@ -153,7 +180,7 @@ function readWithRetry(filename, stamp, read) {
   return { status: 'locked', stamp };
 }
 
-function cachedRead(cache, filename, read) {
+function cachedRead(cache, filename, read, { preferImmutableWhenIdle = false } = {}) {
   if (!DatabaseSync) return { status: 'sqlite-unavailable' };
   if (!filename) return { status: 'missing' };
   let files;
@@ -166,10 +193,10 @@ function cachedRead(cache, filename, read) {
   cache.delete(filename);
   if (!files.exists) return { status: 'missing', stamp: files.stamp };
   const value = previous?.stamp === files.stamp
-    ? previous : readWithRetry(filename, files.stamp, read);
+    ? previous : readWithRetry(filename, files, read, preferImmutableWhenIdle);
   if (value.status === 'ok') {
     cache.set(filename, value);
-    if (cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
+    if (cache !== identityCache && cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
   }
   return value;
 }
@@ -206,10 +233,29 @@ function readIdentity(db, tables) {
   }
   const trajectory = tables.has('trajectory_meta')
     ? db.prepare('SELECT * FROM trajectory_meta LIMIT 1').get() : null;
+  let parentReferenceCount = 0;
+  let parentConversationId = null;
+  if (tables.has('parent_references')) {
+    parentReferenceCount = db.prepare('SELECT COUNT(*) AS count FROM parent_references').get().count;
+    if (parentReferenceCount) {
+      const row = db.prepare('SELECT data FROM parent_references ORDER BY idx LIMIT 1').get();
+      try {
+        const reference = fields(row?.data);
+        // Field 6 identifies the conversation when field 1 carries a trajectory ID.
+        parentConversationId = [string(reference, 6), string(reference, 1)].find(value =>
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) ?? null;
+      } catch {
+        // The row still identifies a subagent when its payload is incomplete.
+      }
+    }
+  }
   return {
     workspaceUri,
     source: trajectory?.source ?? null,
     trajectoryType: trajectory?.trajectory_type ?? null,
+    hasParentReference: parentReferenceCount > 0,
+    parentReferenceCount,
+    parentConversationId,
   };
 }
 
@@ -247,7 +293,7 @@ function readSteps(db, tables) {
   return { times, checkpoints, checkpointSteps: checkpoints.map(checkpoint => checkpoint.stepIndex) };
 }
 
-function readConversationDb(appDataDir, conversationId) {
+function readConversationDb(appDataDir, conversationId, options = { preferImmutableWhenIdle: true }) {
   return cachedRead(conversationCache, conversationPath(appDataDir, conversationId), db => {
     const tables = tableNames(db);
     const generations = tables.has('gen_metadata')
@@ -259,23 +305,23 @@ function readConversationDb(appDataDir, conversationId) {
         return { terminationReason: first(metadata, 1, 0), stepIndex: first(metadata, 3, -1) };
       }) : [];
     return { generations, executions, ...readSteps(db, tables), ...readIdentity(db, tables) };
-  });
+  }, options);
 }
 
 function readConversationIdentity(appDataDir, conversationId) {
-  return cachedRead(identityCache, conversationPath(appDataDir, conversationId),
-    db => readIdentity(db, tableNames(db)));
+  return cachedRead(identityCache, conversationPath(path.resolve(appDataDir), conversationId),
+    db => readIdentity(db, tableNames(db)), { preferImmutableWhenIdle: true });
 }
 
-function readConversationSummaries(appDataDir) {
+function readConversationSummaries(appDataDir, options = { preferImmutableWhenIdle: true }) {
   return cachedRead(summaryCache, path.join(appDataDir, 'conversation_summaries.db'), db => {
     const query = db.prepare('SELECT * FROM conversation_summaries');
     query.setReadBigInts(true);
     return { summaries: query.all() };
-  });
+  }, options);
 }
 
 module.exports = {
-  sqliteAvailable: Boolean(DatabaseSync), databaseStamp, databaseFiles, conversationPath,
+  sqliteAvailable: Boolean(DatabaseSync), databaseStamp, databaseFiles, conversationPath, listConversationFiles,
   decodeGeneration, readConversationDb, readConversationIdentity, readConversationSummaries,
 };

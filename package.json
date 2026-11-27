@@ -3,7 +3,7 @@
   "displayName": "Antigravity Context & Cache Monitor",
   "description": "Track Antigravity context, prompt cache, performance, and estimated cost in VS Code.",
   "publisher": "genki-chen",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "engines": {
     "vscode": "^1.85.0"
@@ -20,6 +20,7 @@
   "contributes": {
     "commands": [
       { "command": "agyMonitor.showDetails", "title": "Antigravity Monitor: Show Context & Cache Details" },
+      { "command": "agyMonitor.showOverview", "title": "Antigravity Monitor: Show Usage Overview & Heatmap" },
       { "command": "agyMonitor.selectSession", "title": "Antigravity Monitor: Select / Pin Session" },
       { "command": "agyMonitor.resetAutoTrack", "title": "Antigravity Monitor: Resume Auto-Track Latest in Workspace" },
       { "command": "agyMonitor.refresh", "title": "Antigravity Monitor: Refresh Now" }

@@ -7,6 +7,7 @@ const vscode = require('vscode');
 const { readConversationDb } = require('./core/database');
 const { buildSessionReport } = require('./core/metrics');
 const { listSessionCandidates, trackSession } = require('./core/session-tracker');
+const { PRESETS, buildOverviewReport } = require('./core/overview');
 const { createStatusBar, STATUS_LABELS, labelText } = require('./ui/status-bar');
 const { createDetailsPanel } = require('./ui/webview');
 
@@ -44,7 +45,8 @@ function activate(context) {
   let pinUpdates = Promise.resolve();
   let notifiedPin;
   let statusBar = createStatusBar(vscode, config);
-  const details = createDetailsPanel(vscode);
+  const overviewOptions = { preset: 'all', scope: 'all' };
+  const details = createDetailsPanel(vscode, refreshOverview);
   const subscriptions = [];
   let watcher;
   let watchKey;
@@ -130,6 +132,15 @@ function activate(context) {
       now >= observation.lastRequestAtMs + observation.assumedWindowMs);
   }
 
+  function refreshOverview(message) {
+    if (disposed || !details.overviewActive) return;
+    if (PRESETS.includes(message?.preset)) overviewOptions.preset = message.preset;
+    if (['all', 'workspace'].includes(message?.scope)) overviewOptions.scope = message.scope;
+    details.updateOverview(buildOverviewReport(config.appDataDir, {
+      ...overviewOptions, workspaceFolders: vscode.workspace.workspaceFolders ?? [],
+    }), Boolean(message));
+  }
+
   function refresh(force = false) {
     if (disposed) return;
     try {
@@ -164,6 +175,8 @@ function activate(context) {
         details.update(state);
         lastKey = key;
       }
+    } finally {
+      refreshOverview();
     }
   }
 
@@ -181,7 +194,8 @@ function activate(context) {
       for (const session of sessions) {
         const pinned = session.conversationId === pinnedId;
         items.push({
-          label: (pinned ? '$(pin) ' : '') + labelText(session.title || session.conversationId),
+          label: (pinned ? '$(pin) ' : '') + labelText(session.title || session.conversationId) +
+            (session.isSubagent ? ' [子代理]' : ''),
           description: labelText(session.conversationId) + ' · ' + activity.format(session.activityMs),
           detail: [labelText(session.workspaceUris.join(' · ')), labelText(session.preview)].filter(Boolean).join(' · '),
           conversationId: session.conversationId,
@@ -206,7 +220,8 @@ function activate(context) {
     }));
   }
 
-  register('showDetails', () => { refresh(); details.show(); });
+  register('showDetails', () => { details.show('session'); refresh(); });
+  register('showOverview', () => details.show('overview'));
   register('selectSession', selectSession);
   register('resetAutoTrack', () => setPinned(undefined));
   register('refresh', () => refresh(true));

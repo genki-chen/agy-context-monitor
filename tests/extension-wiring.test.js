@@ -9,6 +9,7 @@ const Module = require('node:module');
 const { setTimeout: delay } = require('node:timers/promises');
 const { pathToFileURL } = require('node:url');
 const { tempData } = require('./fixtures');
+const overview = require('../src/core/overview');
 
 function emitter() {
   const listeners = new Set();
@@ -62,14 +63,17 @@ function mockVscode(settings, folderPath) {
       createWebviewPanel(id, title, column, options) {
         const incoming = emitter();
         const closed = emitter();
+        const viewState = emitter();
         const panel = {
-          id, title, column, options, reveals: 0, messages: [], incoming,
+          id, title, column, options, visible: true, reveals: 0, messages: [], incoming,
           webview: {
             onDidReceiveMessage: incoming.listen,
             postMessage: async message => { panel.messages.push(message); return true; },
           },
           onDidDispose: closed.listen,
-          reveal() { this.reveals++; },
+          onDidChangeViewState: viewState.listen,
+          setVisible(visible) { this.visible = visible; viewState.fire({ webviewPanel: this }); },
+          reveal() { this.reveals++; if (!this.visible) this.setVisible(true); },
           dispose() { this.disposed = true; closed.fire(); },
         };
         panels.push(panel);
@@ -132,27 +136,44 @@ function runClient(panel) {
   };
   function node() {
     return {
-      children: [], style: {},
-      append(...children) { this.children.push(...children); },
-      replaceChildren(...children) { this.children = children; },
+      children: [], style: {}, events: {}, attributes: {},
+      append(...children) {
+        for (const child of children) this.children.push(...(child?.fragment ? child.children : [child]));
+      },
+      replaceChildren(...children) { this.children = []; this.append(...children); },
       insertCell() { const cell = node(); this.children.push(cell); return cell; },
+      addEventListener(event, callback) { this.events[event] = callback; },
+      setAttribute(name, value) { this.attributes[name] = value; },
+      focus() { this.focused = true; },
     };
   }
   let receive;
-  const controls = ['selectSession', 'resetAutoTrack', 'refresh'].map(action => ({
-    dataset: { action },
-    addEventListener(_event, callback) { this.click = callback; },
-  }));
+  const groups = {
+    action: ['selectSession', 'resetAutoTrack', 'refresh'],
+    scope: ['all', 'workspace'],
+    metric: ['tokens', 'requests', 'cost'],
+  };
+  const selectors = Object.fromEntries(Object.entries(groups).map(([group, values]) => [
+    'button[data-' + group + ']', values.map(value => ({ ...node(), dataset: { [group]: value } })),
+  ]));
+  const sent = [];
   const script = panel.webview.html.match(/<script nonce="[^"]+">([\s\S]+)<\/script>/)[1];
   vm.runInNewContext(script, {
-    acquireVsCodeApi: () => ({ postMessage: message => panel.incoming.fire(message) }),
-    document: { getElementById, createElement: node, createDocumentFragment: node, querySelectorAll: () => controls },
+    acquireVsCodeApi: () => ({ postMessage: message => { sent.push(message); panel.incoming.fire(message); } }),
+    document: {
+      getElementById, createElement: node, createElementNS: node,
+      createDocumentFragment: () => ({ ...node(), fragment: true }),
+      querySelectorAll: selector => selectors[selector],
+    },
     window: { addEventListener(_event, listener) { receive = listener; }, setInterval() {} },
   });
   return {
+    sent,
     element: getElementById,
     render(message) { receive({ data: message }); },
-    click(action) { controls.find(button => button.dataset.action === action).click(); },
+    click(value, group = 'action') {
+      selectors['button[data-' + group + ']'].find(button => button.dataset[group] === value).events.click();
+    },
   };
 }
 
@@ -190,7 +211,7 @@ test('activates remotely, updates the Webview with safe text, and refreshes live
     return watcher;
   });
   extension.activate(context);
-  assert.equal(vscode.registered.size, 4);
+  assert.equal(vscode.registered.size, 5);
   assert.equal(context.subscriptions.length, 1);
   const status = vscode.statusBars[0];
   assert(status.visible);
@@ -309,4 +330,104 @@ test('polls for a new conversation when the directory watcher is unavailable', a
   assert.match(status.text, /等待会话/);
   data.conversation('new', { uri: pathToFileURL(data.directory).href }).addGeneration(1);
   await waitFor(() => status.text.includes('Neon'));
+});
+
+test('opens the overview command and lazily refreshes only the visible overview tab', async t => {
+  const data = tempData(t);
+  const at = Date.now() - 1000;
+  const hostileModel = '<img/src=x>';
+  const main = data.conversation('main', { uri: pathToFileURL(data.directory).href });
+  main.addGeneration(1, { at, model: hostileModel, requestId: 'first' });
+  const other = data.conversation('elsewhere');
+  other.addGeneration(1, { at, requestId: 'second' });
+  const child = data.conversation('child');
+  child.addParentReference(1, [6, '8de76765-c88c-4fdc-83af-295e18533104']);
+  const readOverview = t.mock.method(overview, 'buildOverviewReport');
+  const settings = { appDataDir: data.directory, pollIntervalMs: 60000, includeSubagents: true };
+  const vscode = mockVscode(settings, data.directory);
+  const extension = loadExtension(vscode);
+  t.after(() => extension.deactivate());
+  extension.activate(workspaceContext());
+
+  assert(vscode.registered.has('agyMonitor.showOverview'));
+  assert.match(vscode.statusBars[0].tooltip.value, /\[用量概览\]\(command:agyMonitor.showOverview\)/);
+  assert.equal(readOverview.mock.callCount(), 0);
+  await vscode.commands.executeCommand('agyMonitor.showOverview');
+  assert.equal(readOverview.mock.callCount(), 0);
+  const panel = vscode.panels[0];
+  const client = runClient(panel);
+  let rendered = 0;
+  function flush() {
+    for (const message of panel.messages.slice(rendered)) client.render(message);
+    rendered = panel.messages.length;
+  }
+  flush();
+  assert.equal(readOverview.mock.callCount(), 1);
+  assert.equal(client.element('session-view').hidden, true);
+  assert.equal(client.element('overview-view').hidden, false);
+  assert.equal(client.element('tab-overview').attributes['aria-selected'], 'true');
+  assert.equal(client.element('overview-requests').textContent, '2');
+  assert.equal(client.element('heat-grid').children.length, 371);
+  assert.equal(client.element('heat-ticks').children.length, 5);
+  assert.equal(client.element('overview-rings').children.length, 2);
+  assert(client.element('spark-requests').children[0].children[2].attributes.d.includes(' C'));
+  const healthRows = client.element('health-rows').children;
+  assert(healthRows.some(row => row.children[0].textContent === hostileModel));
+  assert(healthRows.every(row => row.children[1].children.length === 32));
+  assert(!panel.webview.html.includes(hostileModel));
+
+  const sent = client.sent.length;
+  const title = client.element('heat-grid').children.find(cell => cell.className === 'heat-cell heat-4').title;
+  assert.match(title, /Token/);
+  client.click('requests', 'metric');
+  assert.equal(client.sent.length, sent);
+  assert(client.element('heat-grid').children.some(cell => /请求 2$/.test(cell.title)));
+
+  client.element('overview-preset').value = '24h';
+  client.element('overview-preset').events.change();
+  flush();
+  assert.equal(panel.messages.at(-1).report.preset, '24h');
+  assert.equal(panel.messages.at(-1).report.heatmap.mode, 'slots');
+  client.click('workspace', 'scope');
+  flush();
+  assert.equal(panel.messages.at(-1).report.scope, 'workspace');
+  assert.equal(client.element('overview-requests').textContent, '1');
+
+  const reportsBeforeManual = readOverview.mock.callCount();
+  client.element('overview-refresh').events.click();
+  assert.equal(readOverview.mock.callCount(), reportsBeforeManual + 1);
+
+  // A change in a different session must reach the dashboard even when the tracked session is stable.
+  other.addGeneration(2, { at: at + 2, requestId: 'third' });
+  client.click('all', 'scope');
+  flush();
+  assert.equal(client.element('overview-requests').textContent, '3');
+  other.addGeneration(3, { at: at + 3, requestId: 'fourth' });
+  vscode.folders.fire({});
+  flush();
+  assert.equal(client.element('overview-requests').textContent, '4');
+
+  panel.setVisible(false);
+  const hidden = readOverview.mock.callCount();
+  vscode.folders.fire({});
+  assert.equal(readOverview.mock.callCount(), hidden);
+  await vscode.commands.executeCommand('agyMonitor.showDetails');
+  flush();
+  assert.equal(vscode.panels.length, 1);
+  assert.equal(readOverview.mock.callCount(), hidden);
+  assert.equal(client.element('session-view').hidden, false);
+  assert.equal(client.element('overview-view').hidden, true);
+  vscode.folders.fire({});
+  assert.equal(readOverview.mock.callCount(), hidden);
+  client.element('tab-overview').events.click();
+  flush();
+  assert.equal(readOverview.mock.callCount(), hidden + 1);
+  assert.equal(client.element('overview-view').hidden, false);
+  client.element('tab-session').events.click();
+  flush();
+  assert.equal(client.element('overview-view').hidden, true);
+  assert.equal(readOverview.mock.callCount(), hidden + 1);
+
+  await vscode.commands.executeCommand('agyMonitor.selectSession');
+  assert.match(vscode.pickItems.find(item => item.conversationId === 'child').label, /\[子代理\]$/);
 });

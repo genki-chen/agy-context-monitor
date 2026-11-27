@@ -31,7 +31,7 @@ const packed = (...values) => Buffer.concat(values.map(varint));
 function generationBlob({
   model = 'Gemini 4 Neon', modelEnum = 77, executionModelEnum = 77, step = 1,
   input = 6200, cache = 42000, output = 200, capacity = 1000000,
-  requestId = 'request-1', estimatedUsed = 53000,
+  requestId = 'request-1', estimatedUsed = 53000, error = '',
 } = {}) {
   const system = message([1, 'System Prompt'], [4, 6000], [5, message([1, 'skills'], [3, 1000])]);
   const tools = message([1, 'Tool Definitions'], [4, 3000]);
@@ -43,7 +43,8 @@ function generationBlob({
     [17, message([3, 'retry example'])], [19, 'fallback-name'],
     [20, message([1, 'request_id'], [2, requestId])], [21, model],
   );
-  return message([1, chat], [2, packed(step)], [3, message([60, message([1, executionModelEnum])])], [4, 'exec']);
+  return message([1, chat], [2, packed(step)], [3, message([60, message([1, executionModelEnum])])],
+    [4, 'exec'], [5, error]);
 }
 
 function tempData(test) {
@@ -83,6 +84,10 @@ function tempData(test) {
       addCheckpoint(index, summaryTokens) {
         db.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(index, 23,
           message([1, timestamp(Date.now())], [9, message([10, summaryTokens])]));
+      },
+      addParentReference(index, ...fieldValues) {
+        db.exec('CREATE TABLE IF NOT EXISTS parent_references(idx INTEGER PRIMARY KEY, data BLOB)');
+        db.prepare('INSERT INTO parent_references VALUES (?, ?)').run(index, message(...fieldValues));
       },
     };
   }

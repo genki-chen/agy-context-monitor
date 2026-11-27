@@ -4,7 +4,7 @@
 
 ## 安装
 
-1. 在项目根目录运行 `python3 scripts/package-vsix.py`，生成 `dist/agy-context-monitor-0.1.0.vsix`。
+1. 在项目根目录运行 `python3 scripts/package-vsix.py`，生成 `dist/agy-context-monitor-0.2.0.vsix`。
 2. 在要监控的 VS Code 窗口中运行 **Extensions: Install from VSIX...**，选择生成的文件。在 Remote SSH 窗口中安装时，确认该扩展显示在 **SSH: 主机名** 的扩展列表内。
 3. 启动 Antigravity 会话。扩展默认从扩展宿主的 `~/.gemini/antigravity` 读取数据。可在远端设置中修改 `agyMonitor.appDataDir`。
 
@@ -12,10 +12,19 @@ VS Code 版本须满足扩展清单中的 `^1.85.0`，扩展宿主的 Node 还�
 
 ## 会话追踪
 
-- 自动追踪先找与当前工作区精确匹配的会话，再找父子目录匹配。匹配组内按主库、WAL 和摘要最近写入时间排序。相差一秒以内的候选优先选运行中的会话。
+- 自动追踪先找与当前工作区精确匹配的会话，再找父子目录匹配。匹配组内按主库、非空 WAL 和摘要最近写入时间排序。相差一秒以内的候选优先选运行中的会话。
 - 当前工作区没有匹配项时，默认追踪全局最新写入的会话，详情中显示「全局回退」。关闭 `agyMonitor.fallbackToGlobal` 可在无匹配项时等待。
 - 通过命令 **Antigravity Monitor: Select / Pin Session** 锁定会话。锁定记录保存在对应的 VS Code 工作区中。会话库删除后可用 **Antigravity Monitor: Resume Auto-Track Latest in Workspace** 恢复自动追踪。
-- 默认排除摘要中标记为子代理的会话。可打开 `agyMonitor.includeSubagents` 查看这些会话。刚创建的会话在摘要写入前可从自己的数据库补取工作区 URI。
+- 默认根据摘要和会话数据库中的父引用排除子代理。打开 `agyMonitor.includeSubagents` 后，可在会话选择器中看到标记为「[子代理]」的条目。摘要尚未写入时，扩展可从会话数据库补取工作区 URI。
+
+## 用量概览
+
+v0.2.0 在详情面板加入「用量概览」标签页。可从状态栏提示中的「用量概览」链接打开，也可运行 **Antigravity Monitor: Show Usage Overview & Heatmap**（`agyMonitor.showOverview`）。
+
+- 默认显示全部时间和全部本地会话。可切换为今日、最近 24 小时、昨日、本周、本月或最近 30 天，也可限定当前工作区。工作区范围包含路径匹配的会话及其子代理。
+- 三张趋势卡显示请求数、累计 Token 和估算费用。53 周热力图可即时切换 Token、请求和费用。全部时间按自然日展示 53 周，较短的筛选范围均分为 371 格。
+- 模型健康时间线显示最多八个活跃模型的 32 槽请求状态。Token 与费用环图展示前五个模型及「其他」，并列出缓存命中率和估算费用。
+- 全部时间的汇总包含缺少时间戳的请求。趋势图、热力图和健康时间槽使用有时间戳的记录。
 
 ## 指标口径
 
@@ -44,6 +53,6 @@ node --test tests/*.test.js
 python3 scripts/package-vsix.py
 ```
 
-普通读取使用 SQLite 只读模式和 WAL。若只读挂载导致 SQLite 无法打开数据库，扩展会尝试以不可变快照读取，并提示可能缺少 WAL 更新。
+空闲会话库优先通过 SQLite 不可变模式读取，避免扫描时生成空 WAL。活跃会话通过普通只读模式读取 WAL。若只读挂载迫使扩展通过不可变快照读取带非空 WAL 的数据库，面板会提示可能缺少 WAL 更新。
 
 许可见 [LICENSE](LICENSE)，参考实现署名见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
