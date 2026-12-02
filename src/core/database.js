@@ -60,6 +60,17 @@ function listConversationFiles(appDataDir) {
   return names;
 }
 
+function decodeUsage(usage) {
+  return {
+    inputTokens: first(usage, 2, 0),
+    cacheReadTokens: first(usage, 5, 0),
+    outputTokens: first(usage, 3, 0),
+    thinkingTokens: first(usage, 9, 0),
+    responseTokens: first(usage, 10, 0),
+    providerRequestId: string(usage, 7),
+  };
+}
+
 // Field numbers follow the agy-max database reader and Antigravity descriptors.
 function decodeGeneration(bytes) {
   const generation = fields(bytes);
@@ -70,8 +81,7 @@ function decodeGeneration(bytes) {
   const breakdown = nested(context, 3);
   const modelEnum = first(chat, 3, 0) || null;
   const executionModelEnum = first(planExecute, 1, 0) || null;
-  const inputTokens = first(usage, 2, 0);
-  const cacheReadTokens = first(usage, 5, 0);
+  const tokenUsage = decodeUsage(usage);
   const requestEntry = (chat.get(20) ?? []).map(fields)
     .find(entry => string(entry, 1) === 'request_id');
   const maxTokens = first(context, 4, 0);
@@ -84,12 +94,8 @@ function decodeGeneration(bytes) {
     modelEnum,
     executionModelEnum,
     role: executionModelEnum ? (modelEnum === executionModelEnum ? 'execution' : 'planner') : '',
-    providerInputTokens: usage.has(2) || usage.has(5) ? inputTokens + cacheReadTokens : null,
-    inputTokens,
-    cacheReadTokens,
-    outputTokens: first(usage, 3, 0),
-    thinkingTokens: first(usage, 9, 0),
-    responseTokens: first(usage, 10, 0),
+    providerInputTokens: usage.has(2) || usage.has(5) ? tokenUsage.inputTokens + tokenUsage.cacheReadTokens : null,
+    ...tokenUsage,
     requestId: requestEntry ? string(requestEntry, 2) : '',
     retries: first(chat, 14, 0),
     retryErrors: (chat.get(17) ?? []).map(bytes => string(fields(bytes), 3)).filter(Boolean),
@@ -262,6 +268,7 @@ function readIdentity(db, tables) {
 function readSteps(db, tables) {
   const times = new Map();
   const checkpoints = [];
+  const checkpointRequests = [];
   if (tables.has('steps')) {
     const hasType = db.prepare('PRAGMA table_info(steps)').all()
       .some(column => column.name === 'step_type');
@@ -271,11 +278,22 @@ function readSteps(db, tables) {
     for (const row of db.prepare(query).iterate()) {
       const isCheckpoint = row.step_type === 23;
       let summaryTokens = 0;
+      let request;
       try {
         const metadata = fields(row.metadata);
         if (isCheckpoint) {
           const usage = metadata.has(9) ? nested(metadata, 9) : nested(nested(metadata, 28), 2);
-          summaryTokens = first(usage, 10, 0) || first(usage, 3, 0);
+          const tokens = decodeUsage(usage);
+          summaryTokens = tokens.responseTokens || tokens.outputTokens;
+          // A summary length alone also occurs on checkpoints without request usage.
+          if (tokens.inputTokens > 0 || tokens.cacheReadTokens > 0 || tokens.outputTokens > 0) {
+            request = {
+              ...tokens,
+              providerRequestId: tokens.providerRequestId || string(metadata, 35),
+              stepIndex: row.idx,
+              modelEnum: first(usage, 1, 0) || null,
+            };
+          }
         }
         times.set(row.idx, {
           createdMs: milliseconds(first(metadata, 1)),
@@ -288,9 +306,20 @@ function readSteps(db, tables) {
         // Preserve the checkpoint index even when its usage or timing is absent.
       }
       if (isCheckpoint) checkpoints.push({ stepIndex: row.idx, summaryTokens });
+      if (request) {
+        const time = times.get(row.idx);
+        const start = time?.startedMs ?? time?.createdMs;
+        const end = time?.completedMs ?? time?.finishedMs;
+        checkpointRequests.push({
+          ...request,
+          timestampMs: time?.createdMs ?? start ?? null,
+          // These timestamps measure the whole step; no TTFT or streaming split is recorded.
+          durationMs: start > 0 && end > start ? end - start : null,
+        });
+      }
     }
   }
-  return { times, checkpoints, checkpointSteps: checkpoints.map(checkpoint => checkpoint.stepIndex) };
+  return { times, checkpoints, checkpointRequests, checkpointSteps: checkpoints.map(checkpoint => checkpoint.stepIndex) };
 }
 
 function readConversationDb(appDataDir, conversationId, options = { preferImmutableWhenIdle: true }) {

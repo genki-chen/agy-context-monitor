@@ -427,7 +427,7 @@ function runWebview(runOverview) {
   const pct = value => value == null ? '—' : value.toFixed(1) + '%';
   const usd = value => value == null ? '—' : '$' + value.toFixed(4);
   const time = value => value > 0 ? date.format(value) : '—';
-  const role = { execution: '执行', planner: '规划' };
+  const role = { execution: '执行', planner: '规划', compact: '压缩' };
   const categories = [
     ['system', 'System'], ['skills', 'Skills'], ['tools', 'Tools'],
     ['messages', 'Messages'], ['input', 'Input'], ['free', 'Free'],

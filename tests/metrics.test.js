@@ -2,8 +2,10 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { readConversationDb } = require('../src/core/database');
 const { requestEvents, cacheObservation, annotateCacheAnomalies, buildSessionReport } = require('../src/core/metrics');
 const { estimateCost } = require('../src/core/pricing');
+const { tempData } = require('./fixtures');
 
 const start = Date.UTC(2026, 10, 23);
 const event = (id, ms, inputTokens, cacheReadTokens, extra = {}) => ({
@@ -117,6 +119,71 @@ test('report keeps cumulative usage separate from the compacted context projecti
   assert(report.estimatedCostUsd > 0);
 });
 
+test('charges a trailing SQLite checkpoint once and preserves the compacted context', t => {
+  const data = tempData(t);
+  const db = data.conversation('compact');
+  const now = Date.UTC(2026, 11, 2, 5, 35);
+  const at = Date.UTC(2026, 11, 2, 5, 34, 16, 771);
+  db.addGeneration(34, { step: 146, at: at - 49000, model: 'Gemini 4 Hydrogen (Low)', modelEnum: 1527 });
+  db.addCheckpoint(148, 1990, {
+    at, modelEnum: 1527, input: 4066, cache: 150159, output: 2021, thinking: 31, durationMs: 12776,
+  });
+  const { checkpointRequests, ...baseline } = readConversationDb(data.directory, 'compact');
+  assert.equal(baseline.status, 'ok');
+  assert.equal(baseline.generations.length, 1);
+  assert.deepEqual(baseline.checkpoints, [{ stepIndex: 148, summaryTokens: 1990 }]);
+  const meta = { conversationId: 'compact' };
+  const before = buildSessionReport(baseline, meta, now);
+  const after = buildSessionReport({ ...baseline, checkpointRequests }, meta, now);
+  const [latest, previous] = after.recentRequests;
+
+  assert.equal(latest.stepIndex, 148);
+  assert.equal(latest.timestampMs, at);
+  assert.equal(latest.role, 'compact');
+  assert.equal(latest.model, 'Gemini 4 Hydrogen (Low)');
+  assert.equal(latest.status, 'success');
+  assert.deepEqual([latest.inputTokens, latest.cacheReadTokens, latest.outputTokens,
+    latest.thinkingTokens, latest.responseTokens], [4066, 150159, 2021, 31, 1990]);
+  assert.deepEqual([latest.ttftMs, latest.streamingMs, latest.durationMs, latest.tps], [null, null, 12776, 158.2]);
+  assert.equal(previous.index, 34);
+  assert.equal(latest.estimatedCostUsd, 0.032518425);
+  assert.equal(after.estimatedCostUsd, before.estimatedCostUsd + latest.estimatedCostUsd);
+  assert.equal(after.pricedRequestCount, 2);
+  assert.equal(after.performance.requestCount, 2);
+  assert.equal(after.performance.latestTtftMs, 500);
+  assert.equal(after.performance.latestTps, 158.2);
+  assert.equal(after.latestCache.lastRequestAtMs, at);
+  assert.deepEqual(after.cumulativeCache, {
+    inputTokens: 10266, cacheReadTokens: 192159, outputTokens: 2221, totalTokens: 204646, hitPercent: 94.9,
+  });
+  assert.equal(after.context.source, 'compacted-estimate');
+  assert.deepEqual(after.context, before.context);
+  assert.deepEqual(after.modelContexts, before.modelContexts);
+});
+
+test('merges checkpoints by time and step, resolves model changes, and skips duplicate usage', () => {
+  const dbData = {
+    generations: [
+      generation(100, 1000, 0, { stepIndices: [10], modelEnum: 77, providerRequestId: 'provider-100' }),
+      generation(101, 1000, 0, { stepIndices: [20], modelEnum: 88, modelName: 'Gemini 4 Argon' }),
+    ],
+    times: new Map([[10, { createdMs: start }], [20, { createdMs: start + 2000 }]]),
+    checkpointRequests: [
+      { stepIndex: 11, inputTokens: 100, timestampMs: start + 1000 },
+      { stepIndex: 15, outputTokens: 150, timestampMs: start + 2000, modelEnum: 88 },
+      { stepIndex: 16, outputTokens: 150, timestampMs: start + 2500 },
+      { stepIndex: 20, outputTokens: 200 },
+      { stepIndex: 21, outputTokens: 200, providerRequestId: 'provider-100' },
+      { stepIndex: 25, cacheReadTokens: 1000 },
+    ],
+  };
+  const requests = requestEvents(dbData, 'conversation');
+  assert.deepEqual(requests.map(request => request.index), [100, 11, 15, 101, 25, 16]);
+  assert.deepEqual(requests.filter(request => request.role === 'compact').map(request => request.model),
+    ['Gemini 4 Neon', 'Gemini 4 Argon', 'Gemini 4 Argon', 'Gemini 4 Neon']);
+  assert.equal(requests.find(request => request.stepIndex === 25).timestampMs, null);
+});
+
 test('report limits recent rows to 25 without dropping cumulative request counts', () => {
   const generations = Array.from({ length: 30 }, (_, index) =>
     generation(index, 1, 1, { modelName: 'Unknown' }));
@@ -126,4 +193,11 @@ test('report limits recent rows to 25 without dropping cumulative request counts
   assert.equal(report.recentRequests.at(-1).index, 5);
   assert.equal(report.performance.requestCount, 30);
   assert.equal(report.estimatedCostUsd, null);
+  const compacted = buildSessionReport({
+    generations, checkpointRequests: [{ stepIndex: 30, outputTokens: 50 }],
+  });
+  assert.equal(compacted.recentRequests.length, 25);
+  assert.equal(compacted.recentRequests[0].role, 'compact');
+  assert.equal(compacted.recentRequests.at(-1).index, 6);
+  assert.equal(compacted.performance.requestCount, 31);
 });

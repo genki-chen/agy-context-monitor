@@ -31,14 +31,16 @@ const packed = (...values) => Buffer.concat(values.map(varint));
 function generationBlob({
   model = 'Gemini 4 Neon', modelEnum = 77, executionModelEnum = 77, step = 1,
   input = 6200, cache = 42000, output = 200, capacity = 1000000,
-  requestId = 'request-1', estimatedUsed = 53000, error = '',
+  requestId = 'request-1', providerRequestId, estimatedUsed = 53000, error = '',
 } = {}) {
   const system = message([1, 'System Prompt'], [4, 6000], [5, message([1, 'skills'], [3, 1000])]);
   const tools = message([1, 'Tool Definitions'], [4, 3000]);
   const messages = message([1, 'Chat Messages'], [4, 44000]);
   const context = message([1, estimatedUsed], [3, message([1, system], [1, tools], [1, messages])], [4, capacity]);
+  const usage = [[2, input], [5, cache], [3, output], [9, 20], [10, output - 20]];
+  if (providerRequestId) usage.push([7, providerRequestId]);
   const chat = message(
-    [3, modelEnum], [4, message([2, input], [5, cache], [3, output], [9, 20], [10, output - 20])],
+    [3, modelEnum], [4, message(...usage)],
     [9, message([10, context])], [11, timestamp(500)], [12, timestamp(1500)], [14, 1],
     [17, message([3, 'retry example'])], [19, 'fallback-name'],
     [20, message([1, 'request_id'], [2, requestId])], [21, model],
@@ -81,9 +83,16 @@ function tempData(test) {
         db.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(step, 2, message([1, timestamp(options.at ?? Date.now())]));
         db.prepare('INSERT INTO gen_metadata VALUES (?, ?, ?)').run(index, blob, blob.length);
       },
-      addCheckpoint(index, summaryTokens) {
+      addCheckpoint(index, summaryTokens, {
+        at = Date.now(), durationMs, modelEnum, input, cache, output, thinking, providerRequestId,
+        nestedUsage = false,
+      } = {}) {
+        const usage = message(...[[1, modelEnum], [2, input], [3, output], [5, cache],
+          [7, providerRequestId], [9, thinking], [10, summaryTokens]].filter(([, value]) => value != null));
+        const timing = durationMs == null ? [] : [[32, timestamp(at)], [8, timestamp(at + durationMs)]];
+        const usageField = nestedUsage ? [28, message([2, usage])] : [9, usage];
         db.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(index, 23,
-          message([1, timestamp(Date.now())], [9, message([10, summaryTokens])]));
+          message([1, timestamp(at)], ...timing, usageField));
       },
       addParentReference(index, ...fieldValues) {
         db.exec('CREATE TABLE IF NOT EXISTS parent_references(idx INTEGER PRIMARY KEY, data BLOB)');

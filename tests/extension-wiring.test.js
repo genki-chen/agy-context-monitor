@@ -281,12 +281,17 @@ test('activates remotely, updates the Webview with safe text, and refreshes live
   assert.equal(status.backgroundColor.id, 'statusBarItem.errorBackground');
   assert(panel.messages.at(-1).patch.context);
   assert(!Object.hasOwn(panel.messages.at(-1).patch, 'notice'));
-  live.addCheckpoint(3, 800);
+  live.addCheckpoint(3, 800, { input: 100, cache: 900, output: 800 });
   await waitFor(() => status.text.includes('~'));
   assert.match(status.tooltip.value, /压缩后估算/);
   assert.equal(panel.messages.at(-1).patch.context.snapshot.source, 'compacted-estimate');
   client.render(panel.messages.at(-1));
   assert.match(client.element('context-source').textContent, /压缩后估算/);
+  const [compactRow] = client.element('request-rows').children;
+  assert.equal(compactRow.children[1].textContent, 'Gemini 4 Neon · 压缩');
+  assert.equal(compactRow.children[6].textContent, '—');
+  assert.equal(compactRow.children[7].textContent, '—');
+  assert.match(client.element('counts').textContent, /^3 次请求/);
 
   vscode.pickId = 'other';
   client.click('selectSession');

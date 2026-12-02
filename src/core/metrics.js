@@ -13,36 +13,79 @@ function hitPercent(input, cache) {
   return total > 0 ? round(cache / total * 100) : null;
 }
 
+function requestEvent(request, identity) {
+  const inputTokens = count(request.inputTokens);
+  const cacheReadTokens = count(request.cacheReadTokens);
+  const outputTokens = count(request.outputTokens);
+  const ttftMs = request.ttftMs ?? null;
+  const streamingMs = request.streamingMs ?? null;
+  const durationMs = request.durationMs ?? (Number.isFinite(ttftMs) && Number.isFinite(streamingMs)
+    ? ttftMs + streamingMs : null);
+  return {
+    ...identity,
+    inputTokens, cacheReadTokens, outputTokens, cacheHitPercent: hitPercent(inputTokens, cacheReadTokens),
+    thinkingTokens: count(request.thinkingTokens), responseTokens: count(request.responseTokens),
+    ttftMs, streamingMs, durationMs,
+    tps: durationMs > 0 && outputTokens > 0 ? round(outputTokens * 1000 / durationMs) : null,
+    error: request.error || '', status: request.error ? 'error' : outputTokens ? 'success' : 'recorded',
+    retries: count(request.retries), retryErrors: request.retryErrors ?? [],
+  };
+}
+
 function requestEvents(dbData, conversationId) {
   const generations = dbData?.generations ?? [];
   const executionModelEnum = generations.findLast(g => g.executionModelEnum)?.executionModelEnum;
-  return generations.filter(g => g.modelName || g.error || g.requestId || g.outputTokens ||
+  const entries = generations.filter(g => g.modelName || g.error || g.requestId || g.outputTokens ||
     g.inputTokens || g.cacheReadTokens).map((generation, order) => {
     let start = Infinity;
+    let stepIndex = Infinity;
     for (const index of generation.stepIndices ?? []) {
+      stepIndex = Math.min(stepIndex, index);
       const time = dbData.times?.get(index);
       const candidate = time?.createdMs ?? time?.startedMs;
       if (Number.isFinite(candidate) && candidate > 0) start = Math.min(start, candidate);
     }
-    const timestampMs = Number.isFinite(start) ? start : null;
-    const inputTokens = count(generation.inputTokens);
-    const cacheReadTokens = count(generation.cacheReadTokens);
-    const outputTokens = count(generation.outputTokens);
-    const ttftMs = generation.ttftMs ?? null;
-    const streamingMs = generation.streamingMs ?? null;
-    const durationMs = Number.isFinite(ttftMs) && Number.isFinite(streamingMs) ? ttftMs + streamingMs : null;
-    return {
-      id: generation.requestId || [conversationId, generation.executionId, generation.index ?? order].join(':'),
-      index: generation.index ?? order, conversationId, timestampMs, model: generation.modelName ?? '',
-      role: modelRole(generation, executionModelEnum),
-      inputTokens, cacheReadTokens, outputTokens, cacheHitPercent: hitPercent(inputTokens, cacheReadTokens),
-      thinkingTokens: count(generation.thinkingTokens), responseTokens: count(generation.responseTokens),
-      ttftMs, streamingMs, durationMs,
-      tps: durationMs > 0 && outputTokens > 0 ? round(outputTokens * 1000 / durationMs) : null,
-      error: generation.error || '', status: generation.error ? 'error' : outputTokens ? 'success' : 'recorded',
-      retries: count(generation.retries), retryErrors: generation.retryErrors ?? [],
-    };
+    const index = generation.index ?? order;
+    const event = requestEvent(generation, {
+      id: generation.requestId || [conversationId, generation.executionId, index].join(':'),
+      index, conversationId, timestampMs: Number.isFinite(start) ? start : null,
+      model: generation.modelName ?? '', role: modelRole(generation, executionModelEnum),
+    });
+    return { generation, stepIndex: Number.isFinite(stepIndex) ? stepIndex : null, event };
   });
+  const checkpoints = dbData?.checkpointRequests ?? [];
+  if (!checkpoints.length) return entries.map(entry => entry.event);
+
+  const steps = new Set(entries.flatMap(({ generation }) => generation.stepIndices ?? []));
+  const requestIds = new Set(entries.flatMap(({ generation }) =>
+    [generation.requestId, generation.providerRequestId].filter(Boolean)));
+  const compactEntries = [];
+  for (const checkpoint of checkpoints) {
+    const { stepIndex, providerRequestId, modelEnum, timestampMs } = checkpoint;
+    if (steps.has(stepIndex) || requestIds.has(providerRequestId)) continue;
+    steps.add(stepIndex);
+    if (providerRequestId) requestIds.add(providerRequestId);
+
+    const matches = ({ generation }) => generation.modelName && (!modelEnum || generation.modelEnum === modelEnum);
+    const modelEntry = entries.findLast(entry => entry.stepIndex != null && entry.stepIndex < stepIndex && matches(entry))
+      ?? entries.find(matches);
+    compactEntries.push({ stepIndex, event: requestEvent(checkpoint, {
+      id: [conversationId, 'compact', stepIndex].join(':'),
+      index: stepIndex, stepIndex, conversationId, timestampMs: timestampMs ?? null,
+      model: checkpoint.modelName || modelEntry?.generation.modelName || '', role: 'compact',
+    }) });
+  }
+  if (!compactEntries.length) return entries.map(entry => entry.event);
+
+  const ordered = [...entries, ...compactEntries].sort((a, b) =>
+    (a.stepIndex ?? a.event.index) - (b.stepIndex ?? b.event.index));
+  // Untimed requests stay beside the preceding timed request in step order.
+  let sortTime = 0;
+  for (const entry of ordered) {
+    sortTime = entry.event.timestampMs ?? sortTime;
+    entry.sortTime = sortTime;
+  }
+  return ordered.sort((a, b) => a.sortTime - b.sortTime).map(entry => entry.event);
 }
 
 function compareRequestOrder(a, b) {
@@ -140,7 +183,8 @@ function buildSessionReport(dbData, meta = {}, now = Date.now()) {
     cumulativeCache.outputTokens;
   cumulativeCache.hitPercent = hitPercent(cumulativeCache.inputTokens, cumulativeCache.cacheReadTokens);
   const successful = requests.filter(request => !request.error);
-  const latest = successful.at(-1);
+  const latestTtft = successful.findLast(request => request.role !== 'compact' || request.ttftMs != null);
+  const latestTps = successful.findLast(request => request.role !== 'compact' || request.tps != null);
   const priced = costs.filter(Number.isFinite);
   return {
     session: { ...meta, source: dbData?.source ?? meta.source ?? null },
@@ -151,8 +195,8 @@ function buildSessionReport(dbData, meta = {}, now = Date.now()) {
     latestCache: cacheObservation(requests, now),
     cumulativeCache,
     performance: {
-      latestTtftMs: latest?.ttftMs ?? null, averageTtftMs: average(successful, 'ttftMs'),
-      latestTps: latest?.tps ?? null, averageTps: average(successful, 'tps'),
+      latestTtftMs: latestTtft?.ttftMs ?? null, averageTtftMs: average(successful, 'ttftMs'),
+      latestTps: latestTps?.tps ?? null, averageTps: average(successful, 'tps'),
       requestCount: requests.length, errorCount: requests.length - successful.length,
       compactionCount: models.compactions,
     },

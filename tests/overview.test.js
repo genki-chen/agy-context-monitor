@@ -93,6 +93,29 @@ test('builds KPI, calendar and short-range heatmaps, per-model health, and weigh
   assert.equal(yesterday.healthTimeline[0].id, 'gemini-4-argon');
 });
 
+test('includes nested checkpoint usage in date and model rollups', t => {
+  const data = tempData(t);
+  const db = data.conversation('compact');
+  db.addGeneration(1, { at: now - 2000, input: 500, cache: 500, output: 100, providerRequestId: 'provider-1' });
+  db.addCheckpoint(2, 70, { at: now - 1000, input: 100, cache: 900, output: 80, nestedUsage: true });
+  db.addCheckpoint(3, 50, { at: now });
+  db.addCheckpoint(4, 80, { at: now, input: 500, cache: 500, output: 100, providerRequestId: 'provider-1' });
+  db.close();
+
+  const report = buildOverviewReport(data.directory, { preset: 'today', now });
+  assert.equal(report.requestCount, 2);
+  assert.equal(report.successCount, 2);
+  assert.equal(report.pricedRequestCount, 2);
+  assert.equal(report.totalTokens, 2180);
+  assert.equal(report.cacheReadTokens, 1400);
+  assert.equal(report.totalCostUsd, 0.00471);
+  assert.equal(sum(report.heatmap.cells, 'requests'), 2);
+  assert.equal(sum(report.points, 'tokens'), 2180);
+  assert.deepEqual(report.distribution[0], {
+    id: 'gemini-4-neon', tokens: 2180, requests: 2, cost: 0.00471, cacheHitPercent: 70, avgTps: 50,
+  });
+});
+
 test('limits health to eight models and aggregates the remaining distribution by usage', t => {
   const data = tempData(t);
   const db = data.conversation('models');
