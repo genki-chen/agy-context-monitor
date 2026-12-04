@@ -1,9 +1,11 @@
 'use strict';
 
 const { contextSnapshot, compactGeneration, modelContexts, shortModelName, modelRole, hasContext } = require('./context');
-const { estimateCost, modelKey } = require('./pricing');
+const { estimateCost, resolveRate, modelKey } = require('./pricing');
 
 const LOCAL_CACHE_WINDOW_MS = 5 * 60 * 1000;
+const COMPACT_ASSUMED_CACHE_HIT_RATIO = 0.9;
+const COMPACT_ASSUMED_OUTPUT_TOKENS = 3500;
 const COST_NOTE = 'Antigravity 本地未持久化 cache_write_tokens。估算费用仅含输入、缓存读取与输出。';
 const round = value => Number(value.toFixed(1));
 const count = value => Number.isFinite(value) && value > 0 ? value : 0;
@@ -163,6 +165,35 @@ function average(requests, key) {
   return values.length ? round(values.reduce((sum, value) => sum + value, 0) / values.length) : null;
 }
 
+function compactionHint(contextTokens, request, {
+  cacheHitRatio = COMPACT_ASSUMED_CACHE_HIT_RATIO,
+  outputTokens = COMPACT_ASSUMED_OUTPUT_TOKENS,
+  rates, now = Date.now(),
+} = {}) {
+  if (!Number.isFinite(contextTokens) || contextTokens <= 0) return null;
+  const rate = resolveRate(request, rates, now);
+  if (!rate) return null;
+  const coldStartCostUsd = (contextTokens * rate.input) / 1e6;
+  const compactCostUsd = (
+    contextTokens * (1 - cacheHitRatio) * rate.input +
+    contextTokens * cacheHitRatio * rate.cache +
+    outputTokens * rate.output
+  ) / 1e6;
+  if (!Number.isFinite(coldStartCostUsd) || !Number.isFinite(compactCostUsd)) return null;
+  const savingsPerToken = cacheHitRatio * (rate.input - rate.cache);
+  const breakevenTokens = savingsPerToken > 0 ? Math.ceil((outputTokens * rate.output) / savingsPerToken) : null;
+  return {
+    shouldCompact: compactCostUsd < coldStartCostUsd,
+    contextTokens,
+    compactCostUsd,
+    coldStartCostUsd,
+    savingsUsd: coldStartCostUsd - compactCostUsd,
+    breakevenTokens,
+    assumedCacheHitPercent: round(cacheHitRatio * 100),
+    assumedOutputTokens: outputTokens,
+  };
+}
+
 function buildSessionReport(dbData, meta = {}, now = Date.now()) {
   const generations = dbData?.generations ?? [];
   const checkpoints = dbData?.checkpoints ?? [];
@@ -186,11 +217,16 @@ function buildSessionReport(dbData, meta = {}, now = Date.now()) {
   const latestTtft = successful.findLast(request => request.role !== 'compact' || request.ttftMs != null);
   const latestTps = successful.findLast(request => request.role !== 'compact' || request.tps != null);
   const priced = costs.filter(Number.isFinite);
+  const context = projected ? contextSnapshot(projected) : null;
+  const executionModelEnum = generations.findLast(g => g.executionModelEnum)?.executionModelEnum;
+  const activeModel = projected?.modelName || requests.at(-1)?.model || '';
+  const activeRole = projected ? modelRole(projected, executionModelEnum) : requests.at(-1)?.role || '';
   return {
     session: { ...meta, source: dbData?.source ?? meta.source ?? null },
-    model: projected?.modelName || requests.at(-1)?.model || '',
-    shortModel: shortModelName(projected?.modelName || requests.at(-1)?.model),
-    context: projected ? contextSnapshot(projected) : null,
+    model: activeModel,
+    shortModel: shortModelName(activeModel),
+    context,
+    compactionHint: compactionHint(context?.usedTokens, { model: activeModel, role: activeRole, timestampMs: now }, { now }),
     modelContexts: models,
     latestCache: cacheObservation(requests, now),
     cumulativeCache,
@@ -210,4 +246,4 @@ function buildSessionReport(dbData, meta = {}, now = Date.now()) {
   };
 }
 
-module.exports = { requestEvents, cacheObservation, annotateCacheAnomalies, buildSessionReport };
+module.exports = { requestEvents, cacheObservation, annotateCacheAnomalies, compactionHint, buildSessionReport };

@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { readConversationDb } = require('../src/core/database');
-const { requestEvents, cacheObservation, annotateCacheAnomalies, buildSessionReport } = require('../src/core/metrics');
+const { requestEvents, cacheObservation, annotateCacheAnomalies, compactionHint, buildSessionReport } = require('../src/core/metrics');
 const { estimateCost } = require('../src/core/pricing');
 const { tempData } = require('./fixtures');
 
@@ -182,6 +182,31 @@ test('merges checkpoints by time and step, resolves model changes, and skips dup
   assert.deepEqual(requests.filter(request => request.role === 'compact').map(request => request.model),
     ['Gemini 4 Neon', 'Gemini 4 Argon', 'Gemini 4 Argon', 'Gemini 4 Neon']);
   assert.equal(requests.find(request => request.stepIndex === 25).timestampMs, null);
+});
+
+test('compactionHint compares 90% cached compaction with 3500 output tokens against 0% cold start', () => {
+  const dec = Date.UTC(2026, 11, 4);
+  const low = compactionHint(20000, { model: 'Gemini 4 Neon', timestampMs: dec }, { now: dec });
+  assert.equal(low.shouldCompact, false);
+  assert.equal(low.breakevenTokens, 20468);
+  assert.equal(Number(low.coldStartCostUsd.toFixed(6)), 0.06);
+  assert.equal(Number(low.compactCostUsd.toFixed(6)), 0.0612);
+
+  const high = compactionHint(50000, { model: 'Gemini 4 Carbon', timestampMs: dec }, { now: dec });
+  assert.equal(high.shouldCompact, true);
+  assert.equal(Number(high.coldStartCostUsd.toFixed(6)), 0.2);
+  assert.equal(Number(high.compactCostUsd.toFixed(6)), 0.099);
+  assert.equal(Number(high.savingsUsd.toFixed(6)), 0.101);
+  assert.equal(high.assumedCacheHitPercent, 90);
+  assert.equal(high.assumedOutputTokens, 3500);
+
+  const hydro = compactionHint(30000, { model: 'Gemini 4 Hydrogen', timestampMs: dec }, { now: dec });
+  assert.equal(hydro.shouldCompact, true);
+  assert.equal(Number(hydro.coldStartCostUsd.toFixed(6)), 0.045);
+  assert.equal(Number(hydro.compactCostUsd.toFixed(6)), 0.032775);
+
+  assert.equal(compactionHint(0, { model: 'Gemini 4 Neon', timestampMs: dec }, { now: dec }), null);
+  assert.equal(compactionHint(50000, { model: 'Unknown', timestampMs: dec }, { now: dec }), null);
 });
 
 test('report limits recent rows to 25 without dropping cumulative request counts', () => {

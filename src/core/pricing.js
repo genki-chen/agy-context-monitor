@@ -1,6 +1,7 @@
 'use strict';
 
-// Offline agy-max baseline verified upstream on 2026-11-19. USD per million tokens.
+// Offline baseline verified against https://aistudio.google.com/docs/pricing on 2026-12-04.
+// USD per million tokens (Standard paid tier; Gemini 4 Carbon/Argon intro rates ended 2026-11-30).
 const BASELINE_RATES = [
   { model: 'gemini-4-carbon', input: 2, cache: 0.1, output: 10, until: '2026-12-01',
     next: { input: 4, cache: 0.2, output: 20 } },
@@ -27,7 +28,7 @@ function pricingKey(request) {
   return request.role === 'execution' ? 'gemini-4-hydrogen' : 'gemini-4-carbon';
 }
 
-function estimateCost(request, rates = BASELINE_RATES, now = Date.now()) {
+function resolveRate(request, rates = BASELINE_RATES, now = Date.now()) {
   if (!request || !Array.isArray(rates)) return null;
   const key = pricingKey(request);
   let rate;
@@ -38,11 +39,15 @@ function estimateCost(request, rates = BASELINE_RATES, now = Date.now()) {
   if (!rate) return null;
   const date = new Date(request.timestampMs ?? now);
   const day = Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : '';
-  const active = rate.until && day >= rate.until ? rate.next : rate;
+  return rate.until && day >= rate.until ? rate.next ?? null : rate;
+}
+
+function estimateCost(request, rates = BASELINE_RATES, now = Date.now()) {
+  const active = resolveRate(request, rates, now);
   if (!active) return null;
   const cost = ((request.inputTokens ?? 0) * active.input + (request.cacheReadTokens ?? 0) * active.cache +
     (request.outputTokens ?? 0) * active.output) / 1e6;
   return Number.isFinite(cost) ? cost : null;
 }
 
-module.exports = { BASELINE_RATES, estimateCost, modelKey };
+module.exports = { BASELINE_RATES, resolveRate, estimateCost, modelKey };

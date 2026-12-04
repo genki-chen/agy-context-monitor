@@ -22,7 +22,10 @@ function viewData(state) {
       mode: MODE_LABELS[session.matchKind], activityMs: session.activityMs,
       workspaceUris: session.workspaceUris, source: report?.session.source ?? null,
     } : null,
-    context: report ? { snapshot: report.context, model: report.model, models: report.modelContexts } : null,
+    context: report ? {
+      snapshot: report.context, model: report.model, models: report.modelContexts,
+      compactionHint: report.compactionHint ?? null,
+    } : null,
     cache: report ? { latest: report.latestCache, cumulative: report.cumulativeCache } : null,
     performance: report ? {
       ...report.performance, cost: report.estimatedCostUsd, costNote: report.costNote,
@@ -187,6 +190,27 @@ function webviewHtml(nonce) {
     .wide { grid-column: 1 / -1; }
     .metric { font-size: 1.6em; font-weight: 600; line-height: 1.25; font-variant-numeric: tabular-nums; }
     .metric-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+    .context-heading { margin-bottom: 10px; }
+    .context-heading h2 { margin: 0; }
+    .compact-hint {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 2px 9px; border-radius: 999px; font-size: .9em;
+      border: 1px solid var(--line); background: var(--track); color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .compact-led {
+      width: 9px; height: 9px; border-radius: 50%; flex: none;
+      background: color-mix(in srgb, currentColor 28%, transparent);
+    }
+    .compact-hint.active {
+      color: var(--vscode-editor-foreground);
+      border-color: color-mix(in srgb, var(--tools) 60%, var(--line));
+      background: color-mix(in srgb, var(--tools) 14%, var(--track));
+    }
+    .compact-hint.active .compact-led {
+      background: var(--tools);
+      box-shadow: 0 0 7px color-mix(in srgb, var(--tools) 85%, transparent);
+    }
     progress { display: block; width: 100%; height: 7px; margin: 10px 0; appearance: none; border: none; border-radius: 8px; overflow: hidden; background: var(--free); color: var(--fill); }
     progress::-webkit-progress-bar { background: var(--free); }
     progress::-webkit-progress-value { background: var(--fill); }
@@ -307,7 +331,13 @@ function webviewHtml(nonce) {
   <p id="notice" class="notice" role="status">等待 Antigravity 会话</p>
   <main id="report" hidden>
     <section class="card wide">
-      <h2>上下文窗口</h2>
+      <div class="card-heading context-heading">
+        <h2>上下文窗口</h2>
+        <div id="compact-hint" class="compact-hint" role="status" hidden>
+          <span class="compact-led" aria-hidden="true"></span>
+          <span id="compact-hint-text"></span>
+        </div>
+      </div>
       <div class="metric-line"><span id="context-metric" class="metric"></span><span id="context-source" class="muted"></span></div>
       <progress id="context-progress" max="100" aria-label="上下文窗口占用率" hidden></progress>
       <div class="stack" id="context-stack" aria-hidden="true" hidden></div>
@@ -450,8 +480,23 @@ function runWebview(runOverview) {
     text('session-path', session.workspaceUris?.join(' · ') ?? '');
   }
 
-  function renderContext({ snapshot, model, models }) {
+  function renderContext({ snapshot, model, models, compactionHint }) {
     const known = snapshot?.usedPercent != null;
+    const hint = byId('compact-hint');
+    hide('compact-hint', !compactionHint);
+    if (compactionHint) {
+      const lit = compactionHint.shouldCompact;
+      hint.className = lit ? 'compact-hint active' : 'compact-hint';
+      text('compact-hint-text', (lit ? '建议压缩' : '暂无需压缩') + ' · 压缩 ' +
+        usd(compactionHint.compactCostUsd) + (lit ? ' < ' : ' ≥ ') + '冷启动 ' + usd(compactionHint.coldStartCostUsd));
+      const detail = '按 ' + compactionHint.assumedCacheHitPercent + '% 缓存命中 + ' +
+        fmt(compactionHint.assumedOutputTokens) + ' 输出估算：压缩 ' + usd(compactionHint.compactCostUsd) +
+        ' vs 下次 0% 缓存冷启动 ' + usd(compactionHint.coldStartCostUsd);
+      const extra = lit
+        ? '（预计省 ' + usd(compactionHint.savingsUsd) + '）'
+        : compactionHint.breakevenTokens != null ? '（盈亏平衡约 ' + fmt(compactionHint.breakevenTokens) + ' tokens）' : '';
+      hint.title = '当前上下文 ' + fmt(compactionHint.contextTokens) + ' tokens · ' + detail + extra;
+    }
     text('context-metric', snapshot ? (snapshot.compacted ? '~' : '') + fmt(snapshot.usedTokens) + ' / ' +
       fmt(snapshot.maxTokens) + (known ? ' · ' + pct(snapshot.usedPercent) : '') : '等待模型请求');
     text('context-source', [model, snapshot?.compacted ? '压缩后估算' :

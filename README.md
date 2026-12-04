@@ -18,7 +18,7 @@
    - Linux / macOS：`python3 scripts/package-vsix.py`
    - Windows：`py -3 scripts/package-vsix.py`
    
-   生成 `dist/agy-context-monitor-0.2.1.vsix`。
+   生成 `dist/agy-context-monitor-0.2.3.vsix`。
 2. 在要监控的 VS Code 窗口中运行 **Extensions: Install from VSIX...**，选择生成的 `.vsix` 文件。在 Remote SSH / WSL 窗口中安装时，确认扩展位于远端/WSL 扩展列表内。
 3. 启动 Antigravity 会话。扩展默认从扩展宿主的 `~/.gemini/antigravity` 读取数据；如需自定义，可在对应机器/远端设置中修改 `agyMonitor.appDataDir`（`machine` 作用域，支持绝对路径及 `~`、`~/`、`~\` 前缀）。建议数据目录位于扩展宿主本地磁盘，网络共享盘或只读挂载可能无法实时读取 WAL 更新。
 

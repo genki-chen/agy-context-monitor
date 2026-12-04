@@ -184,9 +184,9 @@ async function waitFor(predicate) {
   assert(predicate(), 'expected change before the watcher or poll timeout');
 }
 
-test('declares the v0.2.1 release metadata and machine-scoped data directory', () => {
+test('declares the v0.2.3 release metadata and machine-scoped data directory', () => {
   const manifest = require('../package.json');
-  assert.equal(manifest.version, '0.2.1');
+  assert.equal(manifest.version, '0.2.3');
   assert.equal(manifest.engines.vscode, '^1.101.0');
   assert.equal(manifest.author, 'genki-chen <genki_chen@aliyun.com>');
   assert.deepEqual(manifest.repository, {
@@ -271,6 +271,9 @@ test('activates remotely, updates the Webview with safe text, and refreshes live
   assert.equal(client.element('title').textContent, hostileTitle);
   assert.deepEqual(client.element('title').children, []);
   assert.equal(client.element('context-progress').value, 4.8);
+  assert.equal(client.element('compact-hint').hidden, false);
+  assert.equal(client.element('compact-hint').className, 'compact-hint active');
+  assert.match(client.element('compact-hint-text').textContent, /^建议压缩/);
   assert.match(client.element('cache-window').textContent, /5 分钟本地观察/);
   await vscode.commands.executeCommand(status.command);
   assert.equal(vscode.panels.length, 1);
@@ -287,6 +290,8 @@ test('activates remotely, updates the Webview with safe text, and refreshes live
   assert.equal(panel.messages.at(-1).patch.context.snapshot.source, 'compacted-estimate');
   client.render(panel.messages.at(-1));
   assert.match(client.element('context-source').textContent, /压缩后估算/);
+  assert.equal(client.element('compact-hint').className, 'compact-hint');
+  assert.match(client.element('compact-hint-text').textContent, /^暂无需压缩/);
   const [compactRow] = client.element('request-rows').children;
   assert.equal(compactRow.children[1].textContent, 'Gemini 4 Neon · 压缩');
   assert.equal(compactRow.children[6].textContent, '—');
