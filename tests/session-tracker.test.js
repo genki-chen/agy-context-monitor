@@ -103,6 +103,7 @@ test('ranks near-time running sessions, accepts summary timestamp units, and fil
   assert.equal(included.conversationId, 'sub');
   assert.equal(included.activityMs, at + 30000);
   summaries.db.prepare("UPDATE conversation_summaries SET last_modified_time='2026-11-01T00:00:16Z' WHERE conversation_id='idle'").run();
+  touch(summaries.filename, Date.now() + 1000);
   assert.equal(trackSession(data.directory, options).session.conversationId, 'idle');
 });
 
@@ -135,6 +136,52 @@ test('filters database-only subagents and summary parent IDs, including historic
   assert.equal(children.find(session => session.conversationId === 'incomplete').parentConversationId, null);
   assert.equal(readConversationIdentity(data.directory, 'child').parentReferenceCount, 2);
   assert.equal(readConversationIdentity(data.directory, 'legacy').parentConversationId, parent);
+});
+
+test('keeps forked sessions visible as top-level sessions while still filtering subagents', t => {
+  const data = tempData(t);
+  const parent = '586cc7c6-e5d8-427f-b463-4f021350a23d';
+  const parentTrajectory = 'd09056e6-c13b-4147-993f-06e597e587eb';
+  const forked = 'e3ccead4-727d-4ed1-b644-0d2307a7b31c';
+  const subagent = '11111111-2222-3333-4444-555555555555';
+  const uri = asUri(data.directory);
+
+  const parentDb = data.conversation(parent, { uri });
+  const forkedDb = data.conversation(forked, { uri });
+  forkedDb.addParentReference(0, [1, parentTrajectory], [2, 271], [3, 4], [4, 15], [5, 2], [6, parent]);
+  const subagentDb = data.conversation(subagent, { uri });
+  subagentDb.addParentReference(0, [1, parentTrajectory], [2, 10], [5, 1], [6, parent]);
+
+  touch(parentDb.filename, at);
+  touch(forkedDb.filename, at + 10000);
+  touch(subagentDb.filename, at + 20000);
+
+  const summaries = data.summaries();
+  summaries.insert(parent, { title: 'Parent', workspaces: [uri], time: new Date(at).toISOString() });
+  summaries.insert(forked, { title: 'Forked', workspaces: [uri], time: new Date(at + 10000).toISOString() });
+  summaries.insert(subagent, { title: 'Subagent', workspaces: [uri], time: new Date(at + 20000).toISOString() });
+
+  const options = { workspaceFolders: [data.directory] };
+  const catalog = listSessionCandidates(data.directory, options);
+  assert.deepEqual(catalog.candidates.map(session => session.conversationId), [forked, parent]);
+  assert.equal(catalog.candidates[0].isSubagent, false);
+  assert.equal(catalog.candidates[0].parentConversationId, null);
+  assert.equal(catalog.candidates[0].forkedFromConversationId, parent);
+
+  const selected = trackSession(data.directory, options).session;
+  assert.equal(selected.conversationId, forked);
+  assert.equal(selected.isSubagent, false);
+
+  const identity = readConversationIdentity(data.directory, forked);
+  assert.equal(identity.hasParentReference, false);
+  assert.equal(identity.hasForkReference, true);
+  assert.equal(identity.forkedFromConversationId, parent);
+  assert.equal(identity.parentReferenceCount, 1);
+
+  const withSubagents = listSessionCandidates(data.directory, { ...options, includeSubagents: true });
+  assert.deepEqual(withSubagents.candidates.map(session => session.conversationId), [subagent, forked, parent]);
+  assert.equal(withSubagents.candidates[0].isSubagent, true);
+  assert.equal(withSubagents.candidates[0].parentConversationId, parent);
 });
 
 test('idle scans leave WAL files untouched and ignore empty WAL timestamps', t => {

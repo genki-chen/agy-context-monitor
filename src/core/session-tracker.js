@@ -97,6 +97,7 @@ function candidate(appDataDir, id, summary, workspacePaths, includeSubagents) {
     conversationId: id, title: summary?.title || '', preview: summary?.preview || '',
     status: summary?.status || '', stepCount: summary?.step_count == null ? null : Number(summary.step_count), nestingDepth,
     isSubagent, parentConversationId: summary?.parent_conversation_id || identity.parentConversationId || null,
+    forkedFromConversationId: identity.forkedFromConversationId || null,
     lastUserInputMs: timestampMs(summary?.last_user_input_time) || null,
     activityMs: Math.max(files.activityMs, timestampMs(summary?.last_modified_time)),
     workspaceUris: uris, matchKind: matchWorkspace(uris, workspacePaths),

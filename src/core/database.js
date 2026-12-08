@@ -13,6 +13,7 @@ try {
 }
 
 const MAX_CACHE_ENTRIES = 64;
+const PARENT_REFERENCE_TYPE_FORK = 2;
 const conversationCache = new Map();
 const identityCache = new Map();
 const summaryCache = new Map();
@@ -240,18 +241,29 @@ function readIdentity(db, tables) {
   const trajectory = tables.has('trajectory_meta')
     ? db.prepare('SELECT * FROM trajectory_meta LIMIT 1').get() : null;
   let parentReferenceCount = 0;
+  let subagentParentReferenceCount = 0;
   let parentConversationId = null;
+  let forkedFromConversationId = null;
   if (tables.has('parent_references')) {
-    parentReferenceCount = db.prepare('SELECT COUNT(*) AS count FROM parent_references').get().count;
-    if (parentReferenceCount) {
-      const row = db.prepare('SELECT data FROM parent_references ORDER BY idx LIMIT 1').get();
+    const rows = db.prepare('SELECT data FROM parent_references ORDER BY idx').all();
+    parentReferenceCount = rows.length;
+    for (const row of rows) {
+      let referenceType = 0;
+      let conversationId = null;
       try {
         const reference = fields(row?.data);
+        referenceType = first(reference, 5, 0);
         // Field 6 identifies the conversation when field 1 carries a trajectory ID.
-        parentConversationId = [string(reference, 6), string(reference, 1)].find(value =>
+        conversationId = [string(reference, 6), string(reference, 1)].find(value =>
           /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) ?? null;
       } catch {
         // The row still identifies a subagent when its payload is incomplete.
+      }
+      if (referenceType === PARENT_REFERENCE_TYPE_FORK) {
+        if (!forkedFromConversationId && conversationId) forkedFromConversationId = conversationId;
+      } else {
+        subagentParentReferenceCount++;
+        if (!parentConversationId && conversationId) parentConversationId = conversationId;
       }
     }
   }
@@ -259,9 +271,11 @@ function readIdentity(db, tables) {
     workspaceUri,
     source: trajectory?.source ?? null,
     trajectoryType: trajectory?.trajectory_type ?? null,
-    hasParentReference: parentReferenceCount > 0,
+    hasParentReference: subagentParentReferenceCount > 0,
+    hasForkReference: parentReferenceCount > subagentParentReferenceCount,
     parentReferenceCount,
     parentConversationId,
+    forkedFromConversationId,
   };
 }
 
