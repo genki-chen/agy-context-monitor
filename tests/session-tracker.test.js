@@ -184,6 +184,56 @@ test('keeps forked sessions visible as top-level sessions while still filtering 
   assert.equal(withSubagents.candidates[0].parentConversationId, parent);
 });
 
+test('resolves side-question (/btw) titles from parent raw_summary and falls back cleanly', t => {
+  const data = tempData(t);
+  const parent = 'f8f86198-fe90-4dea-98e3-10bfe5e146f5';
+  const parentTrajectory = 'a515a513-e658-4246-a246-89da198d3119';
+  const titledBtw = '66ecc398-a71d-4d7f-9bec-af2dd7d4e957';
+  const untitledBtw = '77ecc398-a71d-4d7f-9bec-af2dd7d4e957';
+  const uri = asUri(data.directory);
+
+  const parentDb = data.conversation(parent, { uri, trajectoryType: '4' });
+  const titledDb = data.conversation(titledBtw, { uri, trajectoryType: '22', source: '22' });
+  titledDb.addParentReference(0, [1, parentTrajectory], [2, 1144], [3, 4], [4, 23], [5, 2], [6, parent]);
+  const untitledDb = data.conversation(untitledBtw, { trajectoryType: '22', source: '22' });
+  untitledDb.addParentReference(0, [1, parentTrajectory], [2, 1150], [3, 4], [4, 23], [5, 2], [6, parent]);
+
+  touch(parentDb.filename, at);
+  touch(titledDb.filename, at + 20000);
+  touch(untitledDb.filename, at + 10000);
+
+  const rawSummary = message(
+    [1, 'Local-Remote Hybrid Training Setup'],
+    [15, message(
+      [1, 'Local-Remote Hybrid Training Setup'],
+      [17, titledBtw],
+      [17, untitledBtw],
+      [18, message([1, titledBtw], [2, 'Multi-GPU Model Training On RTX 3090'])],
+    )],
+  );
+  const summaries = data.summaries();
+  summaries.insert(parent, {
+    title: 'Local-Remote Hybrid Training Setup', workspaces: [uri],
+    time: new Date(at).toISOString(), rawSummary,
+  });
+
+  const options = { workspaceFolders: [data.directory] };
+  const catalog = listSessionCandidates(data.directory, options);
+  assert.deepEqual(catalog.candidates.map(session => session.conversationId), [titledBtw, untitledBtw, parent]);
+  assert.equal(catalog.candidates[0].title, 'Multi-GPU Model Training On RTX 3090');
+  assert.equal(catalog.candidates[0].preview, 'BTW · Local-Remote Hybrid Training Setup');
+  assert.equal(catalog.candidates[0].isSideQuestion, true);
+  assert.equal(catalog.candidates[0].isSubagent, false);
+  assert.equal(catalog.candidates[1].title, 'Local-Remote Hybrid Training Setup (BTW)');
+  assert.equal(catalog.candidates[1].isSideQuestion, true);
+  assert.equal(catalog.candidates[1].matchKind, 'exact');
+  assert.equal(catalog.candidates[2].isSideQuestion, false);
+
+  const pinned = trackSession(data.directory, { ...options, pinnedId: titledBtw }).session;
+  assert.equal(pinned.title, 'Multi-GPU Model Training On RTX 3090');
+  assert.equal(pinned.isSideQuestion, true);
+});
+
 test('idle scans leave WAL files untouched and ignore empty WAL timestamps', t => {
   const data = tempData(t);
   const { filename, close } = data.conversation('old idle #', { wal: true });

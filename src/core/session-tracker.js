@@ -8,6 +8,7 @@ const { sqliteAvailable, conversationPath, databaseFiles, listConversationFiles,
 
 const RUNNING = 'CASCADE_RUN_STATUS_RUNNING';
 const CLOSE_ACTIVITY_MS = 1000;
+const TRAJECTORY_TYPE_SIDE_QUESTION = 22;
 
 function normalizeWorkspacePath(value) {
   const uri = value?.uri ?? value;
@@ -79,7 +80,7 @@ function isChild(child, parent) {
   return relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
-function candidate(appDataDir, id, summary, workspacePaths, includeSubagents) {
+function candidate(appDataDir, id, summary, summaries, workspacePaths, includeSubagents) {
   const filename = conversationPath(appDataDir, id);
   if (!filename) return null;
   const files = databaseFiles(filename);
@@ -89,15 +90,29 @@ function candidate(appDataDir, id, summary, workspacePaths, includeSubagents) {
   if (!includeSubagents && summarySubagent) return null;
   const uris = workspaceUris(summary?.workspace_uris).filter(uri => typeof uri === 'string' && uri);
   const identity = readConversationIdentity(appDataDir, id);
+  const sideQuestion = summaries?.sideQuestions?.get(id) ?? null;
+  const isSideQuestion = Boolean(sideQuestion || Number(identity.trajectoryType) === TRAJECTORY_TYPE_SIDE_QUESTION);
+  const parentSummary = isSideQuestion
+    ? summaries?.byId?.get(sideQuestion?.parentConversationId || identity.forkedFromConversationId) ?? null
+    : null;
+  const parentTitle = sideQuestion?.parentTitle || parentSummary?.title || '';
   if (!uris.length && identity.workspaceUri) uris.push(identity.workspaceUri);
+  if (!uris.length && sideQuestion?.workspaceUris) {
+    uris.push(...workspaceUris(sideQuestion.workspaceUris).filter(uri => typeof uri === 'string' && uri));
+  }
+  if (!uris.length && parentSummary?.workspace_uris) {
+    uris.push(...workspaceUris(parentSummary.workspace_uris).filter(uri => typeof uri === 'string' && uri));
+  }
   const isSubagent = summarySubagent || Boolean(identity.hasParentReference) ||
     (!summary && /sub[_ -]?agent/i.test([identity.source, identity.trajectoryType].join(' ')));
   if (!includeSubagents && isSubagent) return null;
+  const title = summary?.title || sideQuestion?.title || (isSideQuestion && parentTitle ? parentTitle + ' (BTW)' : '');
+  const preview = summary?.preview || (isSideQuestion && parentTitle ? 'BTW · ' + parentTitle : '');
   return {
-    conversationId: id, title: summary?.title || '', preview: summary?.preview || '',
+    conversationId: id, title, preview,
     status: summary?.status || '', stepCount: summary?.step_count == null ? null : Number(summary.step_count), nestingDepth,
-    isSubagent, parentConversationId: summary?.parent_conversation_id || identity.parentConversationId || null,
-    forkedFromConversationId: identity.forkedFromConversationId || null,
+    isSubagent, isSideQuestion, parentConversationId: summary?.parent_conversation_id || identity.parentConversationId || null,
+    forkedFromConversationId: identity.forkedFromConversationId || sideQuestion?.parentConversationId || null,
     lastUserInputMs: timestampMs(summary?.last_user_input_time) || null,
     activityMs: Math.max(files.activityMs, timestampMs(summary?.last_modified_time)),
     workspaceUris: uris, matchKind: matchWorkspace(uris, workspacePaths),
@@ -120,7 +135,10 @@ function recentFirst(candidates) {
 
 function summarize(appDataDir) {
   const result = readConversationSummaries(appDataDir);
-  return new Map((result.summaries ?? []).map(summary => [summary.conversation_id, summary]));
+  return {
+    byId: new Map((result.summaries ?? []).map(summary => [summary.conversation_id, summary])),
+    sideQuestions: result.sideQuestions ?? new Map(),
+  };
 }
 
 function workspacePaths(folders) {
@@ -144,7 +162,7 @@ function listSessionCandidates(appDataDir, { workspaceFolders = [], includeSubag
   for (const name of names) {
     const id = name.slice(0, -3);
     try {
-      const entry = candidate(appDataDir, id, summaries.get(id), folders, includeSubagents);
+      const entry = candidate(appDataDir, id, summaries.byId.get(id), summaries, folders, includeSubagents);
       if (entry) sessions.push(entry);
     } catch {
       unreadable = true;
@@ -165,7 +183,8 @@ function trackSession(appDataDir, { workspaceFolders = [], pinnedId, fallbackToG
   if (!sqliteAvailable) return { status: 'sqlite-unavailable', session: null };
   if (pinnedId) {
     try {
-      const session = candidate(appDataDir, pinnedId, summarize(appDataDir).get(pinnedId),
+      const summaries = summarize(appDataDir);
+      const session = candidate(appDataDir, pinnedId, summaries.byId.get(pinnedId), summaries,
         workspacePaths(workspaceFolders), includeSubagents);
       return session ? { status: 'ok', session: { ...session, matchKind: 'pinned' } }
         : { status: 'pinned-missing', session: null };

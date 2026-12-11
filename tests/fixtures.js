@@ -64,7 +64,7 @@ function tempData(test) {
     return { filename, db, close() { if (handles.delete(db)) db.close(); } };
   }
 
-  function conversation(id, { uri = '', source = 'EDITOR', wal = false } = {}) {
+  function conversation(id, { uri = '', source = 'EDITOR', trajectoryType = 'CASCADE', wal = false } = {}) {
     const handle = database(path.join(directory, 'conversations', id + '.db'));
     const { db } = handle;
     db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB, size INTEGER); ' +
@@ -72,7 +72,7 @@ function tempData(test) {
       'CREATE TABLE executor_metadata(idx INTEGER PRIMARY KEY, data BLOB); ' +
       'CREATE TABLE trajectory_metadata_blob(id INTEGER PRIMARY KEY, data BLOB); ' +
       'CREATE TABLE trajectory_meta(trajectory_id TEXT, cascade_id TEXT, trajectory_type TEXT, source TEXT);');
-    db.prepare('INSERT INTO trajectory_meta VALUES (?, ?, ?, ?)').run(id, id, 'CASCADE', source);
+    db.prepare('INSERT INTO trajectory_meta VALUES (?, ?, ?, ?)').run(id, id, trajectoryType, source);
     if (uri) db.prepare('INSERT INTO trajectory_metadata_blob VALUES (1, ?)').run(message([1, message([1, uri])]));
     if (wal) db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;');
     return {
@@ -106,14 +106,14 @@ function tempData(test) {
     const { db } = handle;
     db.exec('CREATE TABLE conversation_summaries (' +
       'conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, step_count INTEGER, last_modified_time, ' +
-      'workspace_uris TEXT, status TEXT, parent_conversation_id TEXT, nesting_depth INTEGER, last_user_input_time);');
+      'workspace_uris TEXT, status TEXT, parent_conversation_id TEXT, nesting_depth INTEGER, last_user_input_time, raw_summary BLOB);');
     if (wal) db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;');
     return {
       ...handle,
       insert(id, { title = id, preview = '', workspaces = [], time = '', status = 'CASCADE_RUN_STATUS_IDLE',
-        parent = '', depth = 0 } = {}) {
-        db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          .run(id, title, preview, 2, time, JSON.stringify(workspaces), status, parent, depth, time);
+        parent = '', depth = 0, rawSummary = null } = {}) {
+        db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(id, title, preview, 2, time, JSON.stringify(workspaces), status, parent, depth, time, rawSummary);
       },
     };
   }

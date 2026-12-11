@@ -9,7 +9,7 @@ const vm = require('node:vm');
 const Module = require('node:module');
 const { setTimeout: delay } = require('node:timers/promises');
 const { pathToFileURL } = require('node:url');
-const { tempData } = require('./fixtures');
+const { message, tempData } = require('./fixtures');
 const overview = require('../src/core/overview');
 
 function emitter() {
@@ -116,16 +116,18 @@ function loadExtension(vscode) {
   }
 }
 
-function workspaceContext(saved = new Map()) {
+function workspaceContext(saved = new Map(), globalSaved = new Map()) {
+  const store = map => ({
+    get: key => map.get(key),
+    async update(key, value) {
+      if (value === undefined) map.delete(key);
+      else map.set(key, value);
+    },
+  });
   return {
     subscriptions: [],
-    workspaceState: {
-      get: key => saved.get(key),
-      async update(key, value) {
-        if (value === undefined) saved.delete(key);
-        else saved.set(key, value);
-      },
-    },
+    workspaceState: store(saved),
+    globalState: store(globalSaved),
   };
 }
 
@@ -184,9 +186,9 @@ async function waitFor(predicate) {
   assert(predicate(), 'expected change before the watcher or poll timeout');
 }
 
-test('declares the v0.2.4 release metadata and machine-scoped data directory', () => {
+test('declares the v0.2.5 release metadata and machine-scoped data directory', () => {
   const manifest = require('../package.json');
-  assert.equal(manifest.version, '0.2.4');
+  assert.equal(manifest.version, '0.2.5');
   assert.equal(manifest.engines.vscode, '^1.101.0');
   assert.equal(manifest.author, 'genki-chen <genki_chen@aliyun.com>');
   assert.deepEqual(manifest.repository, {
@@ -432,6 +434,46 @@ test('opens the overview command and lazily refreshes only the visible overview 
   flush();
   assert.equal(panel.messages.at(-1).report.preset, '24h');
   assert.equal(panel.messages.at(-1).report.heatmap.mode, 'slots');
+  assert.equal(client.element('overview-custom').hidden, true);
+
+  client.element('overview-preset').value = 'custom';
+  client.element('overview-preset').events.change();
+  flush();
+  assert.equal(panel.messages.at(-1).report.preset, 'custom');
+  assert.equal(client.element('overview-custom').hidden, false);
+  assert.equal(client.element('overview-end-now').attributes['aria-pressed'], 'true');
+  assert.match(client.element('overview-start').value, /^\d{4}-\d{2}-\d{2}T00:00$/);
+
+  const fmtLocal = ms => {
+    const d = new Date(ms);
+    const pad = v => String(v).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  client.element('overview-start').value = fmtLocal(at - 120000);
+  client.element('overview-end').value = fmtLocal(at - 60000);
+  client.element('overview-end').events.change();
+  flush();
+  assert.equal(client.element('overview-end-now').attributes['aria-pressed'], 'false');
+  assert.equal(client.element('overview-requests').textContent, '0');
+
+  client.element('overview-start').value = fmtLocal(at + 120000);
+  client.element('overview-start').events.change();
+  flush();
+  assert.equal(panel.messages.at(-1).report.invalidRange, true);
+  assert.match(client.element('overview-notice').textContent, /开始时间晚于结束时间/);
+
+  client.element('overview-start').value = fmtLocal(at - 120000);
+  client.element('overview-end-now').events.click();
+  flush();
+  assert.equal(client.element('overview-end').value, '');
+  assert.equal(client.element('overview-end-now').attributes['aria-pressed'], 'true');
+  assert.equal(client.element('overview-requests').textContent, '2');
+
+  client.element('overview-preset').value = '24h';
+  client.element('overview-preset').events.change();
+  flush();
+  assert.equal(client.element('overview-custom').hidden, true);
+
   client.click('workspace', 'scope');
   flush();
   assert.equal(panel.messages.at(-1).report.scope, 'workspace');
@@ -474,4 +516,46 @@ test('opens the overview command and lazily refreshes only the visible overview 
 
   await vscode.commands.executeCommand('agyMonitor.selectSession');
   assert.match(vscode.pickItems.find(item => item.conversationId === 'child').label, /\[子代理\]$/);
+});
+
+test('displays side-question titles with BTW tag and restores saved overview custom range', async t => {
+  const data = tempData(t);
+  const parent = 'f8f86198-fe90-4dea-98e3-10bfe5e146f5';
+  const sideQuestion = '66ecc398-a71d-4d7f-9bec-af2dd7d4e957';
+  const uri = pathToFileURL(data.directory).href;
+  const at = Date.now() - 1000;
+  data.conversation(parent, { uri, trajectoryType: '4' }).addGeneration(1, { at: at - 5000, requestId: 'p1' });
+  const btwDb = data.conversation(sideQuestion, { uri, trajectoryType: '22', source: '22' });
+  btwDb.addParentReference(0, [5, 2], [6, parent]);
+  btwDb.addGeneration(1, { at, requestId: 'b1' });
+  const rawSummary = message(
+    [1, 'Parent Title'],
+    [15, message([17, sideQuestion], [18, message([1, sideQuestion], [2, 'Side Question Title'])])],
+  );
+  data.summaries().insert(parent, { title: 'Parent Title', workspaces: [uri], rawSummary });
+
+  const savedRange = { startMs: at - 60000, endMs: null };
+  const globalSaved = new Map([['agyMonitor.overviewCustomRange', savedRange]]);
+  const vscode = mockVscode({ appDataDir: data.directory, pollIntervalMs: 60000 }, data.directory);
+  const extension = loadExtension(vscode);
+  t.after(() => extension.deactivate());
+  extension.activate(workspaceContext(new Map(), globalSaved));
+
+  await vscode.commands.executeCommand('agyMonitor.selectSession');
+  const btwItem = vscode.pickItems.find(item => item.conversationId === sideQuestion);
+  assert.equal(btwItem.label, 'Side Question Title [BTW]');
+  assert.match(btwItem.detail, /BTW · Parent Title/);
+
+  await vscode.commands.executeCommand('agyMonitor.showOverview');
+  const panel = vscode.panels[0];
+  const client = runClient(panel);
+  for (const msg of panel.messages) client.render(msg);
+  client.element('overview-preset').value = 'custom';
+  client.element('overview-preset').events.change();
+  client.render(panel.messages.at(-1));
+  const report = panel.messages.at(-1).report;
+  assert.equal(report.preset, 'custom');
+  assert.equal(report.customRange.endMs, null);
+  assert.equal(Math.floor(report.customRange.startMs / 60000), Math.floor(savedRange.startMs / 60000));
+  assert.equal(client.element('overview-requests').textContent, '2');
 });

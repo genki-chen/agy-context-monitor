@@ -9,7 +9,7 @@ const { estimateCost, modelKey } = require('./pricing');
 const DAY_MS = 24 * 60 * 60 * 1000;
 const POINTS = 32;
 const HEAT_CELLS = 53 * 7;
-const PRESETS = ['all', 'today', '24h', 'yesterday', 'week', 'month', '30d'];
+const PRESETS = ['all', 'today', '24h', 'yesterday', 'week', 'month', '30d', 'custom'];
 const directoryCache = new Map();
 
 // Model families follow agy-max's dashboard conventions.
@@ -31,7 +31,20 @@ function modelIdentity(label = '') {
   return { id: modelKey(stripped), effort };
 }
 
-function dateRange(preset = 'all', now = Date.now(), oldestTimestamp) {
+function normalizeCustomRange(customRange) {
+  if (!customRange || typeof customRange !== 'object') return null;
+  const startMs = typeof customRange.startMs === 'number' && Number.isFinite(customRange.startMs) ? customRange.startMs : null;
+  const endMs = typeof customRange.endMs === 'number' && Number.isFinite(customRange.endMs) ? customRange.endMs : null;
+  return startMs == null && endMs == null ? null : { startMs, endMs };
+}
+
+function dateRange(preset = 'all', now = Date.now(), oldestTimestamp, customRange) {
+  if (preset === 'custom') {
+    const normalized = normalizeCustomRange(customRange);
+    const end = normalized?.endMs ?? now;
+    const start = normalized?.startMs ?? (Number.isFinite(oldestTimestamp) ? Math.min(oldestTimestamp, end) : 0);
+    return { start, end };
+  }
   const start = new Date(now);
   start.setHours(0, 0, 0, 0);
   if (preset === 'all') return { start: Number.isFinite(oldestTimestamp) ? Math.min(oldestTimestamp, now) : 0, end: now };
@@ -152,7 +165,7 @@ function slot(timestamp, range, length) {
 }
 
 function heatmapGrid(preset, range) {
-  const span = range.end - range.start;
+  const span = Math.max(0, range.end - range.start);
   if (preset === 'all' || span >= 365 * DAY_MS) {
     const start = new Date(range.end);
     start.setHours(0, 0, 0, 0);
@@ -221,10 +234,12 @@ function distributionModels(models, limit = 5) {
   return result;
 }
 
-function buildOverviewReport(appDataDir, { preset = 'all', scope = 'all', workspaceFolders = [], now = Date.now() } = {}) {
+function buildOverviewReport(appDataDir, { preset = 'all', scope = 'all', workspaceFolders = [], now = Date.now(), customRange } = {}) {
   const { requests, immutableWarning, readError } = scanRequests(appDataDir, { workspaceFolders, scope });
   const oldest = requests.findLast(request => Number.isFinite(request.timestampMs) && request.timestampMs <= now);
-  const range = dateRange(preset, now, oldest?.timestampMs);
+  const normalizedCustomRange = normalizeCustomRange(customRange);
+  const range = dateRange(preset, now, oldest?.timestampMs, normalizedCustomRange);
+  const invalidRange = preset === 'custom' && range.start > range.end;
   const points = Array.from({ length: POINTS }, usage);
   const { heatmap, cellFor } = heatmapGrid(preset, range);
   const models = new Map();
@@ -278,7 +293,7 @@ function buildOverviewReport(appDataDir, { preset = 'all', scope = 'all', worksp
 
   const sorted = [...models.values()].sort((a, b) => b.tokens - a.tokens || a.id.localeCompare(b.id));
   return {
-    preset, scope, range, immutableWarning, readError,
+    preset, scope, range, customRange: normalizedCustomRange, invalidRange, immutableWarning, readError,
     requestCount: total.requests, successCount, errorCount, totalTokens: total.tokens,
     inputTokens, cacheReadTokens, outputTokens, cacheHitPercent: percent(cacheReadTokens, inputTokens + cacheReadTokens),
     totalCostUsd: pricedRequestCount || !total.requests ? total.cost : null, pricedRequestCount,

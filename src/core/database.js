@@ -356,11 +356,49 @@ function readConversationIdentity(appDataDir, conversationId) {
     db => readIdentity(db, tableNames(db)), { preferImmutableWhenIdle: true });
 }
 
+function extractSideQuestions(summaries) {
+  const result = new Map();
+  for (const summary of summaries) {
+    if (!(summary?.raw_summary instanceof Uint8Array) || !summary.raw_summary.length) continue;
+    try {
+      const top = fields(summary.raw_summary);
+      const parentInfo = {
+        parentConversationId: summary.conversation_id || null,
+        parentTitle: summary.title || '',
+        workspaceUris: summary.workspace_uris || '',
+      };
+      for (const rawMeta of top.get(15) ?? []) {
+        if (!(rawMeta instanceof Uint8Array)) continue;
+        const meta = fields(rawMeta);
+        for (const rawId of meta.get(17) ?? []) {
+          const id = rawId instanceof Uint8Array ? Buffer.from(rawId).toString('utf8') : '';
+          if (id && !result.has(id)) result.set(id, { title: '', ...parentInfo });
+        }
+        for (const rawEntry of meta.get(18) ?? []) {
+          if (!(rawEntry instanceof Uint8Array)) continue;
+          const entry = fields(rawEntry);
+          const id = string(entry, 1);
+          const title = string(entry, 2);
+          if (!id) continue;
+          const existing = result.get(id);
+          if (!existing || (title && !existing.title)) {
+            result.set(id, { title, ...parentInfo });
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed raw_summary payloads.
+    }
+  }
+  return result;
+}
+
 function readConversationSummaries(appDataDir, options = { preferImmutableWhenIdle: true }) {
   return cachedRead(summaryCache, path.join(appDataDir, 'conversation_summaries.db'), db => {
     const query = db.prepare('SELECT * FROM conversation_summaries');
     query.setReadBigInts(true);
-    return { summaries: query.all() };
+    const summaries = query.all();
+    return { summaries, sideQuestions: extractSideQuestions(summaries) };
   }, options);
 }
 

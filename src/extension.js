@@ -12,8 +12,21 @@ const { createStatusBar, STATUS_LABELS, labelText } = require('./ui/status-bar')
 const { createDetailsPanel } = require('./ui/webview');
 
 const PIN_KEY = 'agyMonitor.pinnedConversationId';
+const CUSTOM_RANGE_KEY = 'agyMonitor.overviewCustomRange';
 const RESUME_LABEL = '恢复工作区自动追踪';
 let active;
+
+function sanitizeTimestamp(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function readSavedCustomRange(storage) {
+  const saved = storage?.get(CUSTOM_RANGE_KEY);
+  if (!saved || typeof saved !== 'object') return null;
+  const startMs = sanitizeTimestamp(saved.startMs);
+  const endMs = sanitizeTimestamp(saved.endMs);
+  return startMs == null && endMs == null ? null : { startMs, endMs };
+}
 
 function expandHomeDir(rawPath, homeDir, pathApi = path) {
   const windowsPrefix = rawPath.startsWith('~\\');
@@ -53,7 +66,7 @@ function activate(context) {
   let pinUpdates = Promise.resolve();
   let notifiedPin;
   let statusBar = createStatusBar(vscode, config);
-  const overviewOptions = { preset: 'all', scope: 'all' };
+  const overviewOptions = { preset: 'all', scope: 'all', customRange: readSavedCustomRange(context.globalState) };
   const details = createDetailsPanel(vscode, refreshOverview);
   const subscriptions = [];
   let watcher;
@@ -144,6 +157,12 @@ function activate(context) {
     if (disposed || !details.overviewActive) return;
     if (PRESETS.includes(message?.preset)) overviewOptions.preset = message.preset;
     if (['all', 'workspace'].includes(message?.scope)) overviewOptions.scope = message.scope;
+    if (message && ('customStartMs' in message || 'customEndMs' in message)) {
+      const startMs = sanitizeTimestamp(message.customStartMs);
+      const endMs = sanitizeTimestamp(message.customEndMs);
+      overviewOptions.customRange = startMs == null && endMs == null ? null : { startMs, endMs };
+      void Promise.resolve(context.globalState?.update(CUSTOM_RANGE_KEY, overviewOptions.customRange)).catch(() => {});
+    }
     details.updateOverview(buildOverviewReport(config.appDataDir, {
       ...overviewOptions, workspaceFolders: vscode.workspace.workspaceFolders ?? [],
     }), Boolean(message));
@@ -203,7 +222,7 @@ function activate(context) {
         const pinned = session.conversationId === pinnedId;
         items.push({
           label: (pinned ? '$(pin) ' : '') + labelText(session.title || session.conversationId) +
-            (session.isSubagent ? ' [子代理]' : ''),
+            (session.isSubagent ? ' [子代理]' : session.isSideQuestion ? ' [BTW]' : ''),
           description: labelText(session.conversationId) + ' · ' + activity.format(session.activityMs),
           detail: [labelText(session.workspaceUris.join(' · ')), labelText(session.preview)].filter(Boolean).join(' · '),
           conversationId: session.conversationId,

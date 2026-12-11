@@ -32,6 +32,47 @@ test('resolves all seven time presets in the host time zone', () => {
   }
   assert.deepEqual(dateRange('30d', now), { start: +new Date(2026, 9, 20), end: now });
   assert.deepEqual(dateRange('yesterday', now), { start: +new Date(2026, 10, 17), end: +new Date(2026, 10, 18) });
+  const wednesday = +new Date(2026, 10, 11, 0, 0);
+  const friday = +new Date(2026, 10, 13, 18, 0);
+  assert.deepEqual(dateRange('custom', now, now - 30 * day, { startMs: wednesday, endMs: null }), { start: wednesday, end: now });
+  assert.deepEqual(dateRange('custom', now, now - 30 * day, { startMs: wednesday, endMs: friday }), { start: wednesday, end: friday });
+  assert.deepEqual(dateRange('custom', now, now - 30 * day, { startMs: null, endMs: friday }), { start: now - 30 * day, end: friday });
+  assert.deepEqual(dateRange('custom', now, now - 30 * day, null), { start: now - 30 * day, end: now });
+});
+
+test('builds custom time range reports including open-ended and inverted ranges', t => {
+  const data = tempData(t);
+  const db = data.conversation('weekly-reset');
+  const tue = +new Date(2026, 10, 17, 23, 30);
+  const wedStart = +new Date(2026, 10, 18, 0, 0);
+  const wedMorning = +new Date(2026, 10, 18, 9, 0);
+  const wedNoon = +new Date(2026, 10, 18, 12, 0);
+  db.addGeneration(1, { at: tue, requestId: 'before-reset', input: 1000, cache: 0, output: 100 });
+  db.addGeneration(2, { at: wedMorning, requestId: 'after-reset-1', input: 500, cache: 500, output: 100 });
+  db.addGeneration(3, { at: wedNoon, requestId: 'after-reset-2', input: 600, cache: 400, output: 200 });
+
+  const openEnded = buildOverviewReport(data.directory, {
+    preset: 'custom', now, customRange: { startMs: wedStart, endMs: null },
+  });
+  assert.equal(openEnded.preset, 'custom');
+  assert.equal(openEnded.invalidRange, false);
+  assert.deepEqual(openEnded.customRange, { startMs: wedStart, endMs: null });
+  assert.equal(openEnded.requestCount, 2);
+  assert.equal(openEnded.totalTokens, 2300);
+  assert.equal(openEnded.heatmap.mode, 'slots');
+
+  const bounded = buildOverviewReport(data.directory, {
+    preset: 'custom', now, customRange: { startMs: wedStart, endMs: wedMorning },
+  });
+  assert.equal(bounded.requestCount, 1);
+  assert.equal(bounded.totalTokens, 1100);
+
+  const inverted = buildOverviewReport(data.directory, {
+    preset: 'custom', now, customRange: { startMs: wedNoon, endMs: wedStart },
+  });
+  assert.equal(inverted.invalidRange, true);
+  assert.equal(inverted.requestCount, 0);
+  assert.equal(inverted.heatmap.cells.length, 371);
 });
 
 test('builds KPI, calendar and short-range heatmaps, per-model health, and weighted distribution', t => {

@@ -3,7 +3,7 @@
   "displayName": "Antigravity Context & Cache Monitor",
   "description": "Track Antigravity context, prompt cache, performance, and estimated cost in VS Code.",
   "publisher": "genki-chen",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "author": "genki-chen <genki_chen@aliyun.com>",
   "license": "MIT",
   "repository": {

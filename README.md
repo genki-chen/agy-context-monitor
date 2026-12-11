@@ -18,7 +18,7 @@
    - Linux / macOS：`python3 scripts/package-vsix.py`
    - Windows：`py -3 scripts/package-vsix.py`
    
-   生成 `dist/agy-context-monitor-0.2.4.vsix`。
+   生成 `dist/agy-context-monitor-0.2.5.vsix`。
 2. 在要监控的 VS Code 窗口中运行 **Extensions: Install from VSIX...**，选择生成的 `.vsix` 文件。在 Remote SSH / WSL 窗口中安装时，确认扩展位于远端/WSL 扩展列表内。
 3. 启动 Antigravity 会话。扩展默认从扩展宿主的 `~/.gemini/antigravity` 读取数据；如需自定义，可在对应机器/远端设置中修改 `agyMonitor.appDataDir`（`machine` 作用域，支持绝对路径及 `~`、`~/`、`~\` 前缀）。建议数据目录位于扩展宿主本地磁盘，网络共享盘或只读挂载可能无法实时读取 WAL 更新。
 
@@ -33,7 +33,7 @@
 
 详情面板内置「用量概览」标签页。可从状态栏提示中的「用量概览」链接打开，也可运行 **Antigravity Monitor: Show Usage Overview & Heatmap**（`agyMonitor.showOverview`）。
 
-- 默认显示全部时间和全部本地会话。可切换为今日、最近 24 小时、昨日、本周、本月或最近 30 天，也可限定当前工作区。工作区范围包含路径匹配的会话及其子代理。
+- 默认显示全部时间和全部本地会话。可切换为今日、最近 24 小时、昨日、本周、本月、最近 30 天或自定义时间范围（支持留空结束时间以实时统计至今），也可限定当前工作区。工作区范围包含路径匹配的会话及其子代理。
 - 三张趋势卡显示请求数、累计 Token 和估算费用。53 周热力图可即时切换 Token、请求和费用。全部时间按扩展宿主本地时区的自然日展示 53 周，较短的筛选范围均分为 371 格。
 - 模型健康时间线显示最多八个活跃模型的 32 槽请求状态。Token 与费用环图展示前五个模型及「其他」，并列出缓存命中率和估算费用。
 - 全部时间的汇总包含缺少时间戳的请求。趋势图、热力图和健康时间槽使用有时间戳的记录。

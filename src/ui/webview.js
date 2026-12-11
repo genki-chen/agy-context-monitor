@@ -181,7 +181,7 @@ function webviewHtml(nonce) {
       color: var(--vscode-button-secondaryForeground);
     }
     button:hover { background: var(--vscode-button-secondaryHoverBackground); }
-    button:focus-visible, select:focus-visible, .table:focus-visible, .heat-scroll:focus-visible {
+    button:focus-visible, select:focus-visible, input:focus-visible, .table:focus-visible, .heat-scroll:focus-visible {
       outline: 1px solid var(--vscode-focusBorder);
     }
     .notice { padding: 10px 12px; margin-bottom: 12px; border-left: 3px solid var(--fill); background: var(--track); }
@@ -252,9 +252,15 @@ function webviewHtml(nonce) {
     .overview-toolbar { margin-bottom: 2px; }
     .overview-toolbar label { display: flex; align-items: center; gap: 8px; }
     .overview-toolbar > button { margin-inline-start: auto; }
-    .overview-toolbar select {
-      color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background, var(--track));
-      border: 1px solid var(--vscode-dropdown-border, var(--line)); border-radius: 6px; padding: 5px 8px; font: inherit;
+    .overview-toolbar select, .overview-toolbar input {
+      color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground));
+      background: var(--vscode-input-background, var(--vscode-dropdown-background, var(--track)));
+      border: 1px solid var(--vscode-input-border, var(--vscode-dropdown-border, var(--line)));
+      border-radius: 6px; padding: 5px 8px; font: inherit;
+    }
+    .overview-custom { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .overview-custom button[aria-pressed="true"] {
+      background: var(--vscode-button-background); color: var(--vscode-button-foreground);
     }
     .overview-card { border-radius: 12px; padding: clamp(12px, 2vw, 20px); }
     .overview-card h2 { margin: 0; }
@@ -382,8 +388,14 @@ function webviewHtml(nonce) {
           <option value="all">全部时间</option><option value="today">今日</option>
           <option value="24h">最近 24 小时</option><option value="yesterday">昨日</option>
           <option value="week">本周</option><option value="month">本月</option><option value="30d">最近 30 天</option>
+          <option value="custom">自定义范围</option>
         </select>
       </label>
+      <div id="overview-custom" class="overview-custom" hidden>
+        <label>开始 <input id="overview-start" type="datetime-local"></label>
+        <label>结束 <input id="overview-end" type="datetime-local" title="留空表示截至当前时间"></label>
+        <button id="overview-end-now" type="button" aria-pressed="true" title="清空结束时间，实时统计到现在">至今</button>
+      </div>
       <div class="pill" role="group" aria-label="作用域">
         <button type="button" data-scope="all" aria-pressed="true">全部会话</button>
         <button type="button" data-scope="workspace" aria-pressed="false">当前工作区</button>
@@ -635,9 +647,38 @@ function runOverview(vscode) {
   const scopes = [...document.querySelectorAll('button[data-scope]')];
   const metrics = [...document.querySelectorAll('button[data-metric]')];
   const preset = byId('overview-preset');
+  const customGroup = byId('overview-custom');
+  const startInput = byId('overview-start');
+  const endInput = byId('overview-end');
+  const endNow = byId('overview-end-now');
   let scope = 'all';
   let metric = 'tokens';
   let report;
+
+  function formatLocalDateTime(ms) {
+    if (!Number.isFinite(ms)) return '';
+    const date = new Date(ms);
+    const pad = value => String(value).padStart(2, '0');
+    return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
+      'T' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+  }
+
+  function parseLocalDateTime(value) {
+    if (typeof value !== 'string') return null;
+    const match = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/);
+    if (!match) return null;
+    const [, y, mo, d, h, mi, s = '0'] = match;
+    const date = new Date(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s));
+    if (date.getFullYear() !== Number(y) || date.getMonth() !== Number(mo) - 1 || date.getDate() !== Number(d)) {
+      return null;
+    }
+    const ms = +date;
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  function syncEndNow() {
+    endNow.setAttribute('aria-pressed', String(!endInput.value));
+  }
 
   function element(tag, value, className) {
     const node = document.createElement(tag);
@@ -780,8 +821,19 @@ function runOverview(vscode) {
     report = value;
     preset.value = value.preset;
     scope = value.scope;
+    const isCustom = value.preset === 'custom';
+    customGroup.hidden = !isCustom;
+    if (value.customRange) {
+      if (document.activeElement !== startInput) startInput.value = formatLocalDateTime(value.customRange.startMs);
+      if (document.activeElement !== endInput) endInput.value = formatLocalDateTime(value.customRange.endMs);
+    } else if (isCustom) {
+      if (document.activeElement !== startInput) startInput.value = '';
+      if (document.activeElement !== endInput) endInput.value = '';
+    }
+    syncEndNow();
     for (const button of scopes) button.setAttribute('aria-pressed', String(button.dataset.scope === scope));
     const notice = [
+      value.invalidRange ? '自定义开始时间晚于结束时间，请调整时间范围。' : '',
       value.immutableWarning ? '部分用量来自只读挂载快照，可能缺少 WAL 中的更新。' : '',
       value.readError ? '部分本地用量记录无法读取。' : '',
     ].filter(Boolean).join(' ');
@@ -814,8 +866,32 @@ function runOverview(vscode) {
       byId('tab-' + tabs[next]).focus();
     });
   }
-  const request = () => vscode.postMessage({ type: 'overview', preset: preset.value, scope });
-  preset.addEventListener('change', request);
+  const request = () => {
+    const message = { type: 'overview', preset: preset.value, scope };
+    if (preset.value === 'custom') {
+      message.customStartMs = parseLocalDateTime(startInput.value);
+      message.customEndMs = parseLocalDateTime(endInput.value);
+    }
+    vscode.postMessage(message);
+  };
+  preset.addEventListener('change', () => {
+    const isCustom = preset.value === 'custom';
+    customGroup.hidden = !isCustom;
+    if (isCustom && !startInput.value && !endInput.value) {
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      startInput.value = formatLocalDateTime(+today);
+    }
+    syncEndNow();
+    request();
+  });
+  startInput.addEventListener('change', () => { if (preset.value === 'custom') request(); });
+  endInput.addEventListener('change', () => { syncEndNow(); if (preset.value === 'custom') request(); });
+  endNow.addEventListener('click', () => {
+    endInput.value = '';
+    syncEndNow();
+    if (preset.value === 'custom') request();
+  });
   byId('overview-refresh').addEventListener('click', request);
   for (const button of scopes) {
     button.addEventListener('click', () => { scope = button.dataset.scope; request(); });
