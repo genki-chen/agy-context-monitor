@@ -206,6 +206,24 @@ test('scopes explicit and related workspaces and inherits nested parent associat
   assert.deepEqual(collectAllRequests(data.directory, { scope: 'workspace' }), []);
 });
 
+test('deduplicates copied compact checkpoints and generations without requestId across forked sessions', t => {
+  const data = tempData(t);
+  const parent = data.conversation('parent-session');
+  const forked = data.conversation('forked-session');
+  for (const db of [parent, forked]) {
+    db.addGeneration(1, { at: now - 3000, requestId: 'shared-gen-1', input: 500, cache: 500, output: 100 });
+    db.addGeneration(2, { at: now - 2500, requestId: '', providerRequestId: 'shared-gen-prov', input: 300, cache: 200, output: 50 });
+    db.addCheckpoint(10, 80, { at: now - 2000, input: 100, cache: 900, output: 80, providerRequestId: 'shared-ckpt-1' });
+  }
+  forked.addCheckpoint(11, 60, { at: now - 1000, input: 200, cache: 800, output: 60, providerRequestId: 'fork-only-ckpt' });
+  parent.close();
+  forked.close();
+
+  const report = buildOverviewReport(data.directory, { preset: 'today', now });
+  assert.equal(report.requestCount, 4);
+  assert.equal(report.totalTokens, 3790);
+});
+
 test('reuses stamped requests beyond the SQLite cache, updates changed WAL, and drops deleted databases', t => {
   const data = tempData(t);
   const conversations = Array.from({ length: 66 }, (_, i) => data.conversation('cache-' + i, { wal: true }));

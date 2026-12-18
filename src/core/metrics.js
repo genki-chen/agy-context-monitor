@@ -49,7 +49,7 @@ function requestEvents(dbData, conversationId) {
     }
     const index = generation.index ?? order;
     const event = requestEvent(generation, {
-      id: generation.requestId || [conversationId, generation.executionId, index].join(':'),
+      id: generation.requestId || generation.providerRequestId || [conversationId, generation.executionId, index].join(':'),
       index, conversationId, timestampMs: Number.isFinite(start) ? start : null,
       model: generation.modelName ?? '', role: modelRole(generation, executionModelEnum),
     });
@@ -72,7 +72,7 @@ function requestEvents(dbData, conversationId) {
     const modelEntry = entries.findLast(entry => entry.stepIndex != null && entry.stepIndex < stepIndex && matches(entry))
       ?? entries.find(matches);
     compactEntries.push({ stepIndex, event: requestEvent(checkpoint, {
-      id: [conversationId, 'compact', stepIndex].join(':'),
+      id: providerRequestId || [conversationId, 'compact', stepIndex].join(':'),
       index: stepIndex, stepIndex, conversationId, timestampMs: timestampMs ?? null,
       model: checkpoint.modelName || modelEntry?.generation.modelName || '', role: 'compact',
     }) });

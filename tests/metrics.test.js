@@ -184,6 +184,26 @@ test('merges checkpoints by time and step, resolves model changes, and skips dup
   assert.equal(requests.find(request => request.stepIndex === 25).timestampMs, null);
 });
 
+test('requestEvents uses providerRequestId as a stable cross-session id when available', () => {
+  const dbData = {
+    generations: [
+      generation(1, 500, 0, { stepIndices: [1], requestId: '', providerRequestId: 'gen-provider-1' }),
+      generation(2, 500, 0, { stepIndices: [2], requestId: '' }),
+    ],
+    checkpointRequests: [
+      { stepIndex: 10, inputTokens: 100, outputTokens: 50, providerRequestId: 'ckpt-provider-1' },
+      { stepIndex: 11, inputTokens: 100, outputTokens: 50 },
+    ],
+  };
+  const requests = requestEvents(dbData, 'session-a');
+  assert.deepEqual(requests.map(request => request.id), [
+    'gen-provider-1',
+    'session-a::2',
+    'ckpt-provider-1',
+    'session-a:compact:11',
+  ]);
+});
+
 test('compactionHint compares 90% cached compaction with 3500 output tokens against 0% cold start', () => {
   const dec = Date.UTC(2026, 11, 4);
   const low = compactionHint(20000, { model: 'Gemini 4 Neon', timestampMs: dec }, { now: dec });
