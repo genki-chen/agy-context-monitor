@@ -14,6 +14,7 @@ try {
 
 const MAX_CACHE_ENTRIES = 64;
 const PARENT_REFERENCE_TYPE_FORK = 2;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const conversationCache = new Map();
 const identityCache = new Map();
 const summaryCache = new Map();
@@ -225,8 +226,21 @@ function decodedRows(rows, decode) {
   return result;
 }
 
-function readIdentity(db, tables) {
+function extractUuid(value) {
+  return typeof value === 'string' && UUID_RE.test(value) ? value : null;
+}
+
+function extractMetadataParent(meta, selfId) {
+  if (!meta) return null;
+  const direct = extractUuid(string(meta, 5)) || extractUuid(string(nested(nested(meta, 12), 1), 1));
+  if (direct && direct !== selfId) return direct;
+  const root = extractUuid(string(meta, 6));
+  return root && root !== selfId ? root : null;
+}
+
+function readIdentity(db, tables, selfId = null) {
   let workspaceUri = '';
+  let metadataParentId = null;
   if (tables.has('trajectory_metadata_blob')) {
     const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
     try {
@@ -234,6 +248,7 @@ function readIdentity(db, tables) {
       const workspace = nested(top, 1);
       workspaceUri = [string(workspace, 1), string(workspace, 3), string(top, 7)]
         .find(uri => uri.startsWith('file://')) ?? '';
+      metadataParentId = extractMetadataParent(top, selfId);
     } catch {
       // Metadata may be incomplete while a conversation is starting.
     }
@@ -254,8 +269,7 @@ function readIdentity(db, tables) {
         const reference = fields(row?.data);
         referenceType = first(reference, 5, 0);
         // Field 6 identifies the conversation when field 1 carries a trajectory ID.
-        conversationId = [string(reference, 6), string(reference, 1)].find(value =>
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) ?? null;
+        conversationId = extractUuid(string(reference, 6)) || extractUuid(string(reference, 1));
       } catch {
         // The row still identifies a subagent when its payload is incomplete.
       }
@@ -267,11 +281,12 @@ function readIdentity(db, tables) {
       }
     }
   }
+  if (!parentConversationId && metadataParentId) parentConversationId = metadataParentId;
   return {
     workspaceUri,
     source: trajectory?.source ?? null,
     trajectoryType: trajectory?.trajectory_type ?? null,
-    hasParentReference: subagentParentReferenceCount > 0,
+    hasParentReference: subagentParentReferenceCount > 0 || Boolean(metadataParentId),
     hasForkReference: parentReferenceCount > subagentParentReferenceCount,
     parentReferenceCount,
     parentConversationId,
@@ -347,13 +362,13 @@ function readConversationDb(appDataDir, conversationId, options = { preferImmuta
         const metadata = fields(bytes);
         return { terminationReason: first(metadata, 1, 0), stepIndex: first(metadata, 3, -1) };
       }) : [];
-    return { generations, executions, ...readSteps(db, tables), ...readIdentity(db, tables) };
+    return { generations, executions, ...readSteps(db, tables), ...readIdentity(db, tables, conversationId) };
   }, options);
 }
 
 function readConversationIdentity(appDataDir, conversationId) {
   return cachedRead(identityCache, conversationPath(path.resolve(appDataDir), conversationId),
-    db => readIdentity(db, tableNames(db)), { preferImmutableWhenIdle: true });
+    db => readIdentity(db, tableNames(db), conversationId), { preferImmutableWhenIdle: true });
 }
 
 function extractSideQuestions(summaries) {
@@ -393,12 +408,37 @@ function extractSideQuestions(summaries) {
   return result;
 }
 
+function extractSummaryParents(summaries) {
+  const result = new Map();
+  for (const summary of summaries) {
+    const selfId = summary?.conversation_id;
+    if (!selfId) continue;
+    const columnParent = extractUuid(summary.parent_conversation_id);
+    if (columnParent && columnParent !== selfId) {
+      result.set(selfId, columnParent);
+      continue;
+    }
+    if (!(summary?.raw_summary instanceof Uint8Array) || !summary.raw_summary.length) continue;
+    try {
+      const parentId = extractMetadataParent(nested(fields(summary.raw_summary), 17), selfId);
+      if (parentId) result.set(selfId, parentId);
+    } catch {
+      // Ignore malformed raw_summary payloads.
+    }
+  }
+  return result;
+}
+
 function readConversationSummaries(appDataDir, options = { preferImmutableWhenIdle: true }) {
   return cachedRead(summaryCache, path.join(appDataDir, 'conversation_summaries.db'), db => {
     const query = db.prepare('SELECT * FROM conversation_summaries');
     query.setReadBigInts(true);
     const summaries = query.all();
-    return { summaries, sideQuestions: extractSideQuestions(summaries) };
+    return {
+      summaries,
+      sideQuestions: extractSideQuestions(summaries),
+      summaryParents: extractSummaryParents(summaries),
+    };
   }, options);
 }
 

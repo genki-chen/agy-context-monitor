@@ -326,6 +326,58 @@ test('findSubagentConversations collects summary-linked, nested, and parent-refe
   assert.equal(findSubagentConversations(data.directory, forked).length, 0);
 });
 
+test('discovers and filters workflow subagents linked via raw_summary or trajectory_metadata_blob', t => {
+  const data = tempData(t);
+  const parent = '2f60c97f-8ae0-4bbd-8b5b-85bffa6196ce';
+  const wfSummaryChild = 'f311789a-a5c6-4b4f-a4ea-0b86d17d15bd';
+  const wfBlobChild = '3839d854-d459-44a5-b2b3-08a3448ddef4';
+  const normalSelf = '57c230d5-1bc8-4564-886c-27180e42b4d7';
+
+  data.conversation(parent);
+  data.conversation(wfSummaryChild);
+  const blobOnly = data.conversation(wfBlobChild);
+  blobOnly.db.prepare('INSERT INTO trajectory_metadata_blob VALUES (1, ?)').run(message(
+    [6, parent],
+    [12, message([3, 1], [1, message([1, parent], [2, 122], [4, 'Critic & Synthesizer'])])],
+  ));
+  const normalConv = data.conversation(normalSelf);
+  normalConv.db.prepare('INSERT INTO trajectory_metadata_blob VALUES (1, ?)').run(message([6, normalSelf]));
+
+  const summaries = data.summaries();
+  summaries.insert(parent, { title: 'Workflow Parent', rawSummary: message([17, message([6, parent])]) });
+  summaries.insert(wfSummaryChild, {
+    title: '',
+    parent: '',
+    depth: 0,
+    rawSummary: message([17, message(
+      [6, parent],
+      [12, message([3, 1], [1, message([1, parent], [2, 122], [4, 'Critic & Synthesizer'])])],
+    )]),
+  });
+  summaries.insert(normalSelf, { title: 'Normal Session', rawSummary: message([17, message([6, normalSelf])]) });
+
+  const found = findSubagentConversations(data.directory, parent);
+  assert.deepEqual(
+    found.map(item => item.conversationId).sort(),
+    [wfBlobChild, wfSummaryChild].sort(),
+  );
+
+  const visible = listSessionCandidates(data.directory, { includeSubagents: false });
+  assert.deepEqual(
+    visible.candidates.map(session => session.conversationId).sort(),
+    [normalSelf, parent].sort(),
+  );
+
+  const all = listSessionCandidates(data.directory, { includeSubagents: true });
+  assert.deepEqual(
+    all.candidates.map(session => session.conversationId).sort(),
+    [normalSelf, parent, wfBlobChild, wfSummaryChild].sort(),
+  );
+  const summaryChildEntry = all.candidates.find(session => session.conversationId === wfSummaryChild);
+  assert.equal(summaryChildEntry.isSubagent, true);
+  assert.equal(summaryChildEntry.parentConversationId, parent);
+});
+
 test('retries locks at query time and limits immutable fallback to read-only mounts', t => {
   const data = tempData(t);
   const { filename } = data.summaries();

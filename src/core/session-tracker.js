@@ -86,7 +86,8 @@ function candidate(appDataDir, id, summary, summaries, workspacePaths, includeSu
   const files = databaseFiles(filename);
   if (!files.exists) return null;
   const nestingDepth = Math.max(0, Number(summary?.nesting_depth) || 0);
-  const summarySubagent = nestingDepth > 0 || Boolean(summary?.parent_conversation_id);
+  const summaryParentId = summary?.parent_conversation_id || summaries?.summaryParents?.get(id) || null;
+  const summarySubagent = nestingDepth > 0 || Boolean(summaryParentId);
   if (!includeSubagents && summarySubagent) return null;
   const uris = workspaceUris(summary?.workspace_uris).filter(uri => typeof uri === 'string' && uri);
   const identity = readConversationIdentity(appDataDir, id);
@@ -111,7 +112,7 @@ function candidate(appDataDir, id, summary, summaries, workspacePaths, includeSu
   return {
     conversationId: id, title, preview,
     status: summary?.status || '', stepCount: summary?.step_count == null ? null : Number(summary.step_count), nestingDepth,
-    isSubagent, isSideQuestion, parentConversationId: summary?.parent_conversation_id || identity.parentConversationId || null,
+    isSubagent, isSideQuestion, parentConversationId: summaryParentId || identity.parentConversationId || null,
     forkedFromConversationId: identity.forkedFromConversationId || sideQuestion?.parentConversationId || null,
     lastUserInputMs: timestampMs(summary?.last_user_input_time) || null,
     activityMs: Math.max(files.activityMs, timestampMs(summary?.last_modified_time)),
@@ -138,6 +139,7 @@ function summarize(appDataDir) {
   return {
     byId: new Map((result.summaries ?? []).map(summary => [summary.conversation_id, summary])),
     sideQuestions: result.sideQuestions ?? new Map(),
+    summaryParents: result.summaryParents ?? new Map(),
   };
 }
 
@@ -216,10 +218,11 @@ function findSubagentConversations(appDataDir, parentConversationId) {
     childrenByParent.get(parentId).add(childId);
   };
   for (const [id, summary] of summaries.byId) {
-    if (summary?.parent_conversation_id) addChild(summary.parent_conversation_id, id);
+    const parentId = summary?.parent_conversation_id || summaries.summaryParents?.get(id);
+    if (parentId) addChild(parentId, id);
   }
   for (const id of present) {
-    if (summaries.byId.get(id)?.parent_conversation_id) continue;
+    if (summaries.byId.get(id)?.parent_conversation_id || summaries.summaryParents?.has(id)) continue;
     try {
       const identity = readConversationIdentity(appDataDir, id);
       if (identity.status === 'ok' && identity.parentConversationId) {
