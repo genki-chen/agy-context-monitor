@@ -25,7 +25,7 @@ function modelIdentity(label = '') {
     const tail = (orchestrator[1] || orchestrator[2] || '').replace(effortSuffix, '');
     const variant = modelKey(tail).replace(/_/g, '-');
     if (variant.includes('claude')) return { id: 'orchestrator-' + variant, effort };
-    const gemini = variant.match(/^(?:gemini-?4-?)?(neon|carbon|argon|hydrogen)$/)?.[1] ?? variant;
+    const gemini = variant.match(/^(?:gemini-?(?:4-?)?)?(helium|hydrogen|neon|carbon|argon)$/)?.[1] ?? variant;
     return { id: !gemini || gemini === 'carbon' ? 'gemini-pro-orchestrator' : 'gemini-pro-orchestrator-' + gemini, effort };
   }
   return { id: modelKey(stripped), effort };

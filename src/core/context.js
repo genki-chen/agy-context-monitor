@@ -68,6 +68,8 @@ function contextSnapshot(generation, fallbackTokens = 0) {
 
 function shortModelName(name) {
   const clean = String(name ?? '').replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+  const geminiElement = clean.match(/^gemini[\s-]+(?:4[\s-]+)?(helium|hydrogen|neon|carbon|argon)\b/i);
+  if (geminiElement) return titleCase(geminiElement[1]);
   const gemini4 = clean.match(/^gemini[\s-]+4[\s-]+([a-z0-9]+)/i);
   if (gemini4) return titleCase(gemini4[1]);
   const gemini = clean.match(/^gemini[\s-]+(\d+(?:\.\d+)?)[\s-]+(pro|flash)/i);

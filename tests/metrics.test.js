@@ -84,10 +84,19 @@ test('estimates offline prices by model, dated rate, and token breakdown', () =>
   const request = { model: 'Gemini 4 Neon (High)', inputTokens: 1000000, cacheReadTokens: 1000000,
     outputTokens: 1000000, timestampMs: start };
   assert.equal(estimateCost(request), 18.15);
+  assert.equal(estimateCost({ ...request, model: 'Gemini Neon (High)' }), 18.15);
   assert.equal(estimateCost({ ...request, model: 'Gemini 4 Carbon' }), 12.1);
+  assert.equal(estimateCost({ ...request, model: 'Gemini Carbon (Medium)' }), 12.1);
   assert.equal(estimateCost({ ...request, model: 'Gemini 4 Carbon', timestampMs: Date.UTC(2026, 11, 1) }), 24.2);
+  assert.equal(estimateCost({ ...request, model: 'Gemini Carbon (High)', timestampMs: Date.UTC(2026, 11, 1) }), 24.2);
+  assert.equal(estimateCost({ ...request, model: 'Gemini Hydrogen (Low)' }), 9.075);
+  assert.equal(estimateCost({ ...request, model: 'Gemini Helium (High)' }), 9.075);
+  assert.equal(estimateCost({ ...request, model: 'Orchestrator (Gemini Helium)' }), 9.075);
+  assert.equal(estimateCost({ ...request, model: 'Orchestrator (Neon)' }), 18.15);
   assert.equal(estimateCost({ ...request, model: 'Claude Opus 5.5 (Thinking)' }), 24.2);
   assert.equal(estimateCost({ ...request, model: 'Orchestrator', role: 'execution' }), 9.075);
+  assert.equal(estimateCost({ ...request, model: 'Gemini Neon (High)' },
+    [{ model: 'gemini-4-neon', input: 3, cache: 0.15, output: 15 }]), 18.15);
   assert.equal(estimateCost({ ...request, model: 'Unknown' }), null);
 });
 

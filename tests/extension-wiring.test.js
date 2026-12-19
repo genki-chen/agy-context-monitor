@@ -186,9 +186,9 @@ async function waitFor(predicate) {
   assert(predicate(), 'expected change before the watcher or poll timeout');
 }
 
-test('declares the v0.2.6 release metadata and machine-scoped data directory', () => {
+test('declares the v0.2.7 release metadata and machine-scoped data directory', () => {
   const manifest = require('../package.json');
-  assert.equal(manifest.version, '0.2.6');
+  assert.equal(manifest.version, '0.2.7');
   assert.equal(manifest.engines.vscode, '^1.101.0');
   assert.equal(manifest.author, 'genki-chen <genki_chen@aliyun.com>');
   assert.deepEqual(manifest.repository, {

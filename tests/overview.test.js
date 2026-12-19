@@ -22,6 +22,10 @@ test('normalizes model effort and keeps distinct Orchestrator variants', () => {
   assert.equal(modelIdentity('Orchestrator (Carbon)').id, modelIdentity('Orchestrator').id);
   assert.equal(modelIdentity('Orchestrator (Claude Opus 5.5) (Medium)').id, 'orchestrator-claude-opus-5-5');
   assert.equal(modelIdentity('orchestrator-hydrogen').id, 'gemini-pro-orchestrator-hydrogen');
+  assert.deepEqual(modelIdentity('Gemini Helium (High)'), { id: 'gemini-helium', effort: 'high' });
+  assert.deepEqual(modelIdentity('Gemini Neon (Medium)'), { id: 'gemini-neon', effort: 'medium' });
+  assert.deepEqual(modelIdentity('Orchestrator (Gemini Neon)'), { id: 'gemini-pro-orchestrator-neon', effort: '' });
+  assert.deepEqual(modelIdentity('Orchestrator (Gemini Helium (High))'), { id: 'gemini-pro-orchestrator-helium', effort: 'high' });
 });
 
 test('resolves all seven time presets in the host time zone', () => {

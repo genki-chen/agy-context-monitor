@@ -68,4 +68,8 @@ test('splits planner and execution model usage and counts explicit and observed 
   assert.equal(view.models[1].compacted, true);
   assert.equal(view.compactions, 2);
   assert.equal(shortModelName('Gemini 2.5 Pro (High)'), '2.5 Pro');
+  assert.equal(shortModelName('Gemini Neon (High)'), 'Neon');
+  assert.equal(shortModelName('Gemini Helium (XHigh)'), 'Helium');
+  assert.equal(shortModelName('Gemini Carbon (Medium)'), 'Carbon');
+  assert.equal(shortModelName('Gemini Hydrogen (Low)'), 'Hydrogen');
 });
