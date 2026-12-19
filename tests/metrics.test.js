@@ -255,3 +255,67 @@ test('report limits recent rows to 25 without dropping cumulative request counts
   assert.equal(compacted.recentRequests.at(-1).index, 6);
   assert.equal(compacted.performance.requestCount, 31);
 });
+
+test('buildSessionReport includes deduplicated subagent costs while keeping main context and requests isolated', () => {
+  const now = Date.UTC(2026, 11, 20);
+  const mainDb = {
+    generations: [
+      generation(0, 100000, 0, {
+        modelName: 'Gemini Neon (High)', outputTokens: 1000, requestId: 'req-shared',
+        context: { usedTokens: 32000, maxTokens: 512000, categories: [] },
+      }),
+    ],
+    times: new Map([[0, { createdMs: now - 5000 }]]),
+  };
+  const workerA = {
+    conversationId: 'worker-a',
+    agentName: 'builder',
+    dbData: {
+      generations: [
+        // Copied request from forked coordinator should not be double-counted.
+        generation(0, 100000, 0, { modelName: 'Gemini Neon (High)', outputTokens: 1000, requestId: 'req-shared' }),
+        generation(1, 100000, 0, {
+          modelName: 'Gemini Helium (High)', outputTokens: 2000, requestId: 'req-worker-a',
+          context: { usedTokens: 14000, maxTokens: 512000, categories: [] },
+        }),
+      ],
+      times: new Map([[0, { createdMs: now - 5000 }], [1, { createdMs: now - 3000 }]]),
+    },
+  };
+  const workerB = {
+    conversationId: 'worker-b',
+    agentName: 'verifier',
+    dbData: {
+      generations: [
+        generation(0, 50000, 50000, { modelName: 'Gemini Neon (Medium)', outputTokens: 1000, requestId: 'req-worker-b' }),
+      ],
+      times: new Map([[0, { createdMs: now - 2000 }]]),
+    },
+  };
+
+  const report = buildSessionReport(mainDb, { conversationId: 'main' }, now, { subagents: [workerA, workerB] });
+  // Main: 0.1M * 3 + 0.001M * 15 = 0.315
+  // Worker A (deduped): 0.1M * 1.5 + 0.002M * 7.5 = 0.165
+  // Worker B: 0.05M * 3 + 0.05M * 0.15 + 0.001M * 15 = 0.1725
+  assert.equal(report.context.usedTokens, 100000);
+  assert.equal(report.performance.requestCount, 1);
+  assert.equal(report.recentRequests.length, 1);
+  assert.equal(report.pricedRequestCount, 3);
+  assert.equal(Number(report.estimatedCostUsd.toFixed(4)), 0.6525);
+  assert.deepEqual(
+    {
+      ...report.subagentCost,
+      estimatedCostUsd: Number(report.subagentCost.estimatedCostUsd.toFixed(4)),
+      mainEstimatedCostUsd: Number(report.subagentCost.mainEstimatedCostUsd.toFixed(4)),
+    },
+    {
+      subagentCount: 2,
+      requestCount: 2,
+      pricedRequestCount: 2,
+      estimatedCostUsd: 0.3375,
+      mainEstimatedCostUsd: 0.315,
+      mainPricedRequestCount: 1,
+      totalRequestCount: 3,
+    },
+  );
+});

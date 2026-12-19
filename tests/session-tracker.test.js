@@ -7,7 +7,8 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
-const { normalizeWorkspacePath, listSessionCandidates, trackSession } = require('../src/core/session-tracker');
+const { normalizeWorkspacePath, listSessionCandidates, trackSession,
+  findSubagentConversations } = require('../src/core/session-tracker');
 const { readConversationDb, readConversationIdentity, readConversationSummaries,
   databaseStamp, databaseFiles } = require('../src/core/database');
 const { message, tempData } = require('./fixtures');
@@ -296,6 +297,33 @@ test('returns sqlite-unavailable when the host lacks built-in SQLite', () => {
   assert.equal(db.readConversationDb('.', 'any').status, 'sqlite-unavailable');
   assert.equal(db.readConversationSummaries('.').status, 'sqlite-unavailable');
   assert.equal(tracker.trackSession('.').status, 'sqlite-unavailable');
+});
+
+test('findSubagentConversations collects summary-linked, nested, and parent-reference subagents without forks', t => {
+  const data = tempData(t);
+  const parent = '2f60c97f-8ae0-4bbd-8b5b-85bffa6196ce';
+  const swarmWorker = 'f2e325f0-f01f-4d9e-9587-d4af2fbb704f';
+  const nestedHelper = '1b95b762-d6af-4e66-a038-387096ed679f';
+  const refSubagent = '5bb702f3-2c09-42a3-9e20-26dcc6d3c524';
+  const forked = 'e3ccead4-727d-4ed1-b644-0d2307a7b31c';
+
+  data.conversation(parent);
+  data.conversation(swarmWorker);
+  data.conversation(nestedHelper);
+  data.conversation(refSubagent).addParentReference(0, [1, parent], [5, 1]);
+  data.conversation(forked).addParentReference(0, [5, 2], [6, parent]);
+
+  const summaries = data.summaries();
+  summaries.insert(parent, { title: 'Swarm Coordinator' });
+  summaries.insert(swarmWorker, { parent: parent, depth: 1 });
+  summaries.insert(nestedHelper, { parent: swarmWorker, depth: 2 });
+
+  const found = findSubagentConversations(data.directory, parent);
+  assert.deepEqual(
+    found.map(item => item.conversationId).sort(),
+    [nestedHelper, refSubagent, swarmWorker].sort(),
+  );
+  assert.equal(findSubagentConversations(data.directory, forked).length, 0);
 });
 
 test('retries locks at query time and limits immutable fallback to read-only mounts', t => {

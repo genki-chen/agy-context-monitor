@@ -194,7 +194,7 @@ function compactionHint(contextTokens, request, {
   };
 }
 
-function buildSessionReport(dbData, meta = {}, now = Date.now()) {
+function buildSessionReport(dbData, meta = {}, now = Date.now(), { subagents = [] } = {}) {
   const generations = dbData?.generations ?? [];
   const checkpoints = dbData?.checkpoints ?? [];
   const checkpointSteps = dbData?.checkpointSteps ?? checkpoints.map(checkpoint => checkpoint.stepIndex);
@@ -217,6 +217,43 @@ function buildSessionReport(dbData, meta = {}, now = Date.now()) {
   const latestTtft = successful.findLast(request => request.role !== 'compact' || request.ttftMs != null);
   const latestTps = successful.findLast(request => request.role !== 'compact' || request.tps != null);
   const priced = costs.filter(Number.isFinite);
+  const mainPricedSum = priced.reduce((sum, cost) => sum + cost, 0);
+  const mainEstimatedCostUsd = priced.length ? mainPricedSum : requests.length ? null : 0;
+  let estimatedCostUsd = mainEstimatedCostUsd;
+  let pricedRequestCount = priced.length;
+  let subagentCost = null;
+  if (Array.isArray(subagents) && subagents.length) {
+    const seenIds = new Set(requests.map(request => request.id));
+    let subRequestCount = 0;
+    let subPricedCount = 0;
+    let subCostSum = 0;
+    for (const subagent of subagents) {
+      const subRequests = requestEvents(subagent?.dbData, subagent?.conversationId);
+      for (const request of subRequests) {
+        if (seenIds.has(request.id)) continue;
+        seenIds.add(request.id);
+        subRequestCount++;
+        const cost = estimateCost(request, undefined, now);
+        if (Number.isFinite(cost)) {
+          subPricedCount++;
+          subCostSum += cost;
+        }
+      }
+    }
+    const subEstimatedCostUsd = subPricedCount ? subCostSum : subRequestCount ? null : 0;
+    pricedRequestCount = priced.length + subPricedCount;
+    const totalRequestCount = requests.length + subRequestCount;
+    estimatedCostUsd = pricedRequestCount ? mainPricedSum + subCostSum : totalRequestCount ? null : 0;
+    subagentCost = {
+      subagentCount: subagents.length,
+      requestCount: subRequestCount,
+      pricedRequestCount: subPricedCount,
+      estimatedCostUsd: subEstimatedCostUsd,
+      mainEstimatedCostUsd,
+      mainPricedRequestCount: priced.length,
+      totalRequestCount,
+    };
+  }
   const context = projected ? contextSnapshot(projected) : null;
   const executionModelEnum = generations.findLast(g => g.executionModelEnum)?.executionModelEnum;
   const activeModel = projected?.modelName || requests.at(-1)?.model || '';
@@ -236,8 +273,9 @@ function buildSessionReport(dbData, meta = {}, now = Date.now()) {
       requestCount: requests.length, errorCount: requests.length - successful.length,
       compactionCount: models.compactions,
     },
-    estimatedCostUsd: priced.length ? priced.reduce((sum, cost) => sum + cost, 0) : requests.length ? null : 0,
-    pricedRequestCount: priced.length,
+    estimatedCostUsd,
+    pricedRequestCount,
+    subagentCost,
     costNote: COST_NOTE,
     recentRequests: requests.slice(-25).map((request, index, recent) => ({
       ...request, estimatedCostUsd: costs[requests.length - recent.length + index],

@@ -29,7 +29,7 @@ function viewData(state) {
     cache: report ? { latest: report.latestCache, cumulative: report.cumulativeCache } : null,
     performance: report ? {
       ...report.performance, cost: report.estimatedCostUsd, costNote: report.costNote,
-      pricedRequestCount: report.pricedRequestCount,
+      pricedRequestCount: report.pricedRequestCount, subagentCost: report.subagentCost ?? null,
     } : null,
     requests: report?.recentRequests ?? [],
   };
@@ -582,8 +582,16 @@ function runWebview(runOverview) {
     text('ttft', fmt(value.latestTtftMs) + ' / ' + fmt(value.averageTtftMs) + ' ms');
     text('tps', fmt(value.latestTps) + ' / ' + fmt(value.averageTps) + ' tok/s');
     text('cost', usd(value.cost));
-    text('counts', value.requestCount + ' 次请求 · ' + value.errorCount + ' 个错误 · ' + value.compactionCount + ' 次压缩');
-    text('cost-note', '已估价 ' + value.pricedRequestCount + ' / ' + value.requestCount + ' 次请求。' + value.costNote);
+    const sub = value.subagentCost;
+    const countsText = value.requestCount + ' 次请求 · ' + value.errorCount + ' 个错误 · ' + value.compactionCount + ' 次压缩';
+    text('counts', sub
+      ? countsText + ' · ' + sub.subagentCount + ' 个子代理（' + sub.requestCount + ' 次请求）'
+      : countsText);
+    const totalRequests = sub ? sub.totalRequestCount : value.requestCount;
+    const breakdown = sub
+      ? '含 ' + sub.subagentCount + ' 个子代理（主会话 ' + usd(sub.mainEstimatedCostUsd) + ' + 子代理 ' + usd(sub.estimatedCostUsd) + '），'
+      : '';
+    text('cost-note', breakdown + '已估价 ' + value.pricedRequestCount + ' / ' + totalRequests + ' 次请求。' + value.costNote);
   }
 
   function renderRequests(requests) {

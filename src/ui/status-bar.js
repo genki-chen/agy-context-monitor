@@ -73,7 +73,9 @@ function makeTooltip(vscode, state) {
     }
     line('性能', asNumber(performance.latestTtftMs) + ' ms TTFT · ' +
       asNumber(performance.latestTps) + ' tok/s');
-    line('估算费用', asUsd(report.estimatedCostUsd));
+    const costSuffix = report.subagentCost
+      ? '（含 ' + report.subagentCost.subagentCount + ' 个子代理）' : '';
+    line('估算费用', asUsd(report.estimatedCostUsd) + costSuffix);
   }
   tooltip.appendMarkdown('\n[打开详情](command:agyMonitor.showDetails) · ' +
     '[用量概览](command:agyMonitor.showOverview) · [切换会话](command:agyMonitor.selectSession) · [刷新](command:agyMonitor.refresh)');

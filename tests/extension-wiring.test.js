@@ -186,9 +186,9 @@ async function waitFor(predicate) {
   assert(predicate(), 'expected change before the watcher or poll timeout');
 }
 
-test('declares the v0.2.7 release metadata and machine-scoped data directory', () => {
+test('declares the v0.2.8 release metadata and machine-scoped data directory', () => {
   const manifest = require('../package.json');
-  assert.equal(manifest.version, '0.2.7');
+  assert.equal(manifest.version, '0.2.8');
   assert.equal(manifest.engines.vscode, '^1.101.0');
   assert.equal(manifest.author, 'genki-chen <genki_chen@aliyun.com>');
   assert.deepEqual(manifest.repository, {
@@ -558,4 +558,40 @@ test('displays side-question titles with BTW tag and restores saved overview cus
   assert.equal(report.customRange.endMs, null);
   assert.equal(Math.floor(report.customRange.startMs / 60000), Math.floor(savedRange.startMs / 60000));
   assert.equal(client.element('overview-requests').textContent, '2');
+});
+
+test('includes subagent costs in the main session Performance & Cost card and status bar tooltip', async t => {
+  const data = tempData(t);
+  const parent = '2f60c97f-8ae0-4bbd-8b5b-85bffa6196ce';
+  const worker = 'f2e325f0-f01f-4d9e-9587-d4af2fbb704f';
+  const uri = pathToFileURL(data.directory).href;
+  const at = Date.UTC(2026, 11, 20, 1, 0, 0);
+
+  data.conversation(parent, { uri }).addGeneration(1, {
+    at, requestId: 'main-1', model: 'Gemini Neon (High)', input: 100000, cache: 0, output: 1000,
+  });
+  data.conversation(worker, { uri }).addGeneration(1, {
+    at: at + 1000, requestId: 'worker-1', model: 'Gemini Helium (High)', input: 100000, cache: 0, output: 2000,
+  });
+  const summaries = data.summaries();
+  summaries.insert(parent, { title: 'Swarm Coordinator', workspaces: [uri] });
+  summaries.insert(worker, { title: '', workspaces: [uri], parent, depth: 1 });
+
+  const vscode = mockVscode({ appDataDir: data.directory, pollIntervalMs: 60000 }, data.directory);
+  const extension = loadExtension(vscode);
+  t.after(() => extension.deactivate());
+  extension.activate(workspaceContext());
+
+  const status = vscode.statusBars[0];
+  assert.match(status.tooltip.value, /\$0\.4800（含 1 个子代理）/);
+
+  await vscode.commands.executeCommand('agyMonitor.showDetails');
+  const panel = vscode.panels[0];
+  const client = runClient(panel);
+  for (const msg of panel.messages) client.render(msg);
+
+  assert.equal(client.element('cost').textContent, '$0.4800');
+  assert.match(client.element('counts').textContent, /1 次请求 · 0 个错误 · 0 次压缩 · 1 个子代理（1 次请求）/);
+  assert.match(client.element('cost-note').textContent, /含 1 个子代理（主会话 \$0\.3150 \+ 子代理 \$0\.1650），已估价 2 \/ 2 次请求。/);
+  assert.equal(client.element('request-rows').children.length, 1);
 });

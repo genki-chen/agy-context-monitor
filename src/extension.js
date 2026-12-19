@@ -6,7 +6,7 @@ const path = require('node:path');
 const vscode = require('vscode');
 const { readConversationDb } = require('./core/database');
 const { buildSessionReport } = require('./core/metrics');
-const { listSessionCandidates, trackSession } = require('./core/session-tracker');
+const { listSessionCandidates, trackSession, findSubagentConversations } = require('./core/session-tracker');
 const { PRESETS, buildOverviewReport } = require('./core/overview');
 const { createStatusBar, STATUS_LABELS, labelText } = require('./ui/status-bar');
 const { createDetailsPanel } = require('./ui/webview');
@@ -179,8 +179,13 @@ function activate(context) {
       if (status === 'pinned-missing') warnMissingPin();
       else if (status === 'ok') notifiedPin = undefined;
 
+      const subagentRefs = db?.status === 'ok' && session
+        ? findSubagentConversations(config.appDataDir, session.conversationId) : [];
       const now = Date.now();
-      const key = JSON.stringify([config.appDataDir, status, pinnedId, session, db?.stamp, db?.immutable]);
+      const key = JSON.stringify([
+        config.appDataDir, status, pinnedId, session, db?.stamp, db?.immutable,
+        subagentRefs.map(sub => [sub.conversationId, sub.stamp]),
+      ]);
       if (!force && key === lastKey) {
         const expired = observationExpired(state.report, now);
         if (state.observationExpired !== expired) {
@@ -189,7 +194,14 @@ function activate(context) {
         }
         return;
       }
-      const report = db?.status === 'ok' ? buildSessionReport(db, session, now) : null;
+      const subagents = [];
+      for (const sub of subagentRefs) {
+        const subDb = readConversationDb(config.appDataDir, sub.conversationId);
+        if (subDb.status === 'ok') {
+          subagents.push({ conversationId: sub.conversationId, agentName: sub.agentName, dbData: subDb });
+        }
+      }
+      const report = db?.status === 'ok' ? buildSessionReport(db, session, now, { subagents }) : null;
       state = { status, session, report, immutable: db?.immutable, observationExpired: observationExpired(report, now) };
       statusBar.update(state);
       details.update(state);

@@ -199,4 +199,61 @@ function trackSession(appDataDir, { workspaceFolders = [], pinnedId, fallbackToG
   return { status: 'ok', session: { ...catalog.other[0], matchKind: 'global-fallback' } };
 }
 
-module.exports = { normalizeWorkspacePath, listSessionCandidates, trackSession, workspaceUris, workspacePaths, matchWorkspace };
+function findSubagentConversations(appDataDir, parentConversationId) {
+  if (!sqliteAvailable || !parentConversationId) return [];
+  let names;
+  try {
+    names = listConversationFiles(appDataDir);
+  } catch {
+    return [];
+  }
+  const summaries = summarize(appDataDir);
+  const present = new Set(names.map(name => name.slice(0, -3)));
+  const childrenByParent = new Map();
+  const addChild = (parentId, childId) => {
+    if (!parentId || !childId || parentId === childId || !present.has(childId)) return;
+    if (!childrenByParent.has(parentId)) childrenByParent.set(parentId, new Set());
+    childrenByParent.get(parentId).add(childId);
+  };
+  for (const [id, summary] of summaries.byId) {
+    if (summary?.parent_conversation_id) addChild(summary.parent_conversation_id, id);
+  }
+  for (const id of present) {
+    if (summaries.byId.get(id)?.parent_conversation_id) continue;
+    try {
+      const identity = readConversationIdentity(appDataDir, id);
+      if (identity.status === 'ok' && identity.parentConversationId) {
+        addChild(identity.parentConversationId, id);
+      }
+    } catch {
+      // Ignore unreadable sibling databases while discovering subagents.
+    }
+  }
+  const visited = new Set([parentConversationId]);
+  const queue = [parentConversationId];
+  const subagents = [];
+  while (queue.length) {
+    const current = queue.shift();
+    const children = [...(childrenByParent.get(current) ?? [])].sort();
+    for (const childId of children) {
+      if (visited.has(childId)) continue;
+      visited.add(childId);
+      queue.push(childId);
+      const filename = conversationPath(appDataDir, childId);
+      const files = filename ? databaseFiles(filename) : null;
+      if (!files?.exists) continue;
+      const summary = summaries.byId.get(childId);
+      subagents.push({
+        conversationId: childId,
+        agentName: summary?.agent_name || '',
+        stamp: files.stamp,
+      });
+    }
+  }
+  return subagents;
+}
+
+module.exports = {
+  normalizeWorkspacePath, listSessionCandidates, trackSession, findSubagentConversations,
+  workspaceUris, workspacePaths, matchWorkspace,
+};
