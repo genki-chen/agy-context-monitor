@@ -94,6 +94,17 @@ function tempData(test) {
         db.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(index, 23,
           message([1, timestamp(at)], ...timing, usageField));
       },
+      addStepUsage(index, {
+        stepType = 15, at = Date.now(), durationMs, modelEnum, input, cache, output, thinking, response,
+        providerRequestId, nestedUsage = false,
+      } = {}) {
+        const usage = message(...[[1, modelEnum], [2, input], [3, output], [5, cache],
+          [7, providerRequestId], [9, thinking], [10, response]].filter(([, value]) => value != null));
+        const timing = durationMs == null ? [] : [[32, timestamp(at)], [8, timestamp(at + durationMs)]];
+        const usageField = nestedUsage ? [28, message([2, usage])] : [9, usage];
+        db.prepare('INSERT OR REPLACE INTO steps VALUES (?, ?, ?)').run(index, stepType,
+          message([1, timestamp(at)], ...timing, usageField));
+      },
       addParentReference(index, ...fieldValues) {
         db.exec('CREATE TABLE IF NOT EXISTS parent_references(idx INTEGER PRIMARY KEY, data BLOB)');
         db.prepare('INSERT INTO parent_references VALUES (?, ?)').run(index, message(...fieldValues));

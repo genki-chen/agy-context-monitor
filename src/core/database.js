@@ -298,6 +298,7 @@ function readSteps(db, tables) {
   const times = new Map();
   const checkpoints = [];
   const checkpointRequests = [];
+  const stepRequests = [];
   if (tables.has('steps')) {
     const hasType = db.prepare('PRAGMA table_info(steps)').all()
       .some(column => column.name === 'step_type');
@@ -310,16 +311,21 @@ function readSteps(db, tables) {
       let request;
       try {
         const metadata = fields(row.metadata);
-        if (isCheckpoint) {
+        if (isCheckpoint || metadata.has(9) || metadata.has(28)) {
           const usage = metadata.has(9) ? nested(metadata, 9) : nested(nested(metadata, 28), 2);
           const tokens = decodeUsage(usage);
-          summaryTokens = tokens.responseTokens || tokens.outputTokens;
+          if (isCheckpoint) summaryTokens = tokens.responseTokens || tokens.outputTokens;
+          const providerRequestId = tokens.providerRequestId || string(metadata, 35);
           // A summary length alone also occurs on checkpoints without request usage.
-          if (tokens.inputTokens > 0 || tokens.cacheReadTokens > 0 || tokens.outputTokens > 0) {
+          // Non-checkpoint step fallbacks require a providerRequestId so they only recover
+          // requests missing from gen_metadata without risking double-counting.
+          if ((tokens.inputTokens > 0 || tokens.cacheReadTokens > 0 || tokens.outputTokens > 0) &&
+              (isCheckpoint || providerRequestId)) {
             request = {
               ...tokens,
-              providerRequestId: tokens.providerRequestId || string(metadata, 35),
+              providerRequestId,
               stepIndex: row.idx,
+              stepType: row.step_type ?? null,
               modelEnum: first(usage, 1, 0) || null,
             };
           }
@@ -339,7 +345,7 @@ function readSteps(db, tables) {
         const time = times.get(row.idx);
         const start = time?.startedMs ?? time?.createdMs;
         const end = time?.completedMs ?? time?.finishedMs;
-        checkpointRequests.push({
+        (isCheckpoint ? checkpointRequests : stepRequests).push({
           ...request,
           timestampMs: time?.createdMs ?? start ?? null,
           // These timestamps measure the whole step; no TTFT or streaming split is recorded.
@@ -348,7 +354,10 @@ function readSteps(db, tables) {
       }
     }
   }
-  return { times, checkpoints, checkpointRequests, checkpointSteps: checkpoints.map(checkpoint => checkpoint.stepIndex) };
+  return {
+    times, checkpoints, checkpointRequests, stepRequests,
+    checkpointSteps: checkpoints.map(checkpoint => checkpoint.stepIndex),
+  };
 }
 
 function readConversationDb(appDataDir, conversationId, options = { preferImmutableWhenIdle: true }) {

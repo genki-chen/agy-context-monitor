@@ -319,3 +319,64 @@ test('buildSessionReport includes deduplicated subagent costs while keeping main
     },
   );
 });
+
+test('recovers non-checkpoint step usage missing from gen_metadata without double-counting', t => {
+  const data = tempData(t);
+  const db = data.conversation('swarm-race');
+  const now = Date.UTC(2026, 11, 25, 13, 30);
+  const baseAt = Date.UTC(2026, 11, 25, 13, 15);
+  db.addGeneration(0, {
+    step: 40, at: baseAt, model: 'Gemini Carbon (Medium)', modelEnum: 1437,
+    executionModelEnum: 0, input: 20000, cache: 150000, output: 1000,
+    requestId: 'req-gen-0', providerRequestId: 'prid-gen-0',
+  });
+  // Same providerRequestId as gen[0]: must be deduplicated.
+  db.addStepUsage(40, {
+    stepType: 15, at: baseAt, modelEnum: 1437, input: 20000, cache: 150000, output: 1000,
+    providerRequestId: 'prid-gen-0',
+  });
+  // Distinct providerRequestId overlapping gen[0]'s step range (e.g. concurrent daemon write).
+  db.addStepUsage(42, {
+    stepType: 132, at: baseAt + 15000, durationMs: 4000, modelEnum: 1437,
+    input: 21000, cache: 150000, output: 1400, thinking: 200, response: 1200,
+    providerRequestId: 'prid-step-42',
+  });
+  // Distinct providerRequestId between generations via nested field 28.2.
+  db.addStepUsage(44, {
+    stepType: 15, at: baseAt + 30000, modelEnum: 1437,
+    input: 15000, cache: 170000, output: 800, providerRequestId: 'prid-step-44', nestedUsage: true,
+  });
+  // Duplicate providerRequestId on a subsequent step: must only be counted once.
+  db.addStepUsage(45, {
+    stepType: 15, at: baseAt + 31000, modelEnum: 1437,
+    input: 15000, cache: 170000, output: 800, providerRequestId: 'prid-step-44',
+  });
+  // Non-checkpoint step without providerRequestId: ignored to prevent false double-counting.
+  db.addStepUsage(46, {
+    stepType: 15, at: baseAt + 32000, modelEnum: 1437,
+    input: 5000, cache: 100000, output: 200,
+  });
+
+  const dbData = readConversationDb(data.directory, 'swarm-race');
+  assert.equal(dbData.status, 'ok');
+  assert.equal(dbData.checkpointRequests.length, 0);
+  assert.equal(dbData.stepRequests.length, 4);
+
+  const report = buildSessionReport(dbData, { conversationId: 'swarm-race' }, now);
+  assert.equal(report.performance.requestCount, 3);
+  assert.equal(report.performance.compactionCount, 0);
+  assert.equal(report.performance.latestTtftMs, 500);
+  assert.deepEqual(report.recentRequests.map(request => request.id), [
+    'prid-step-44', 'prid-step-42', 'req-gen-0',
+  ]);
+  assert.deepEqual(report.recentRequests.map(request => request.role), ['', '', '']);
+  assert.deepEqual(report.recentRequests.map(request => request.model), [
+    'Gemini Carbon (Medium)', 'Gemini Carbon (Medium)', 'Gemini Carbon (Medium)',
+  ]);
+  assert.deepEqual(report.cumulativeCache, {
+    inputTokens: 56000, cacheReadTokens: 470000, outputTokens: 3200, totalTokens: 529200, hitPercent: 89.4,
+  });
+  assert.equal(report.pricedRequestCount, 3);
+  // Carbon Dec 2026: (56000*4 + 470000*0.2 + 3200*20) / 1e6 = 0.224 + 0.094 + 0.064 = 0.382
+  assert.equal(Number(report.estimatedCostUsd.toFixed(6)), 0.382);
+});

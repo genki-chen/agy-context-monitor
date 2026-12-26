@@ -56,30 +56,51 @@ function requestEvents(dbData, conversationId) {
     return { generation, stepIndex: Number.isFinite(stepIndex) ? stepIndex : null, event };
   });
   const checkpoints = dbData?.checkpointRequests ?? [];
-  if (!checkpoints.length) return entries.map(entry => entry.event);
+  const stepRequests = dbData?.stepRequests ?? [];
+  if (!checkpoints.length && !stepRequests.length) return entries.map(entry => entry.event);
 
   const steps = new Set(entries.flatMap(({ generation }) => generation.stepIndices ?? []));
   const requestIds = new Set(entries.flatMap(({ generation }) =>
     [generation.requestId, generation.providerRequestId].filter(Boolean)));
-  const compactEntries = [];
+  const resolveModel = (stepIndex, modelEnum) => {
+    const matches = ({ generation }) => generation.modelName && (!modelEnum || generation.modelEnum === modelEnum);
+    return entries.findLast(entry => entry.stepIndex != null && entry.stepIndex < stepIndex && matches(entry))
+      ?? entries.find(matches)
+      ?? (modelEnum
+        ? entries.findLast(entry => entry.stepIndex != null && entry.stepIndex < stepIndex && entry.generation.modelName)
+          ?? entries.find(({ generation }) => generation.modelName)
+        : null);
+  };
+  const extraEntries = [];
   for (const checkpoint of checkpoints) {
     const { stepIndex, providerRequestId, modelEnum, timestampMs } = checkpoint;
     if (steps.has(stepIndex) || requestIds.has(providerRequestId)) continue;
     steps.add(stepIndex);
     if (providerRequestId) requestIds.add(providerRequestId);
 
-    const matches = ({ generation }) => generation.modelName && (!modelEnum || generation.modelEnum === modelEnum);
-    const modelEntry = entries.findLast(entry => entry.stepIndex != null && entry.stepIndex < stepIndex && matches(entry))
-      ?? entries.find(matches);
-    compactEntries.push({ stepIndex, event: requestEvent(checkpoint, {
+    const modelEntry = resolveModel(stepIndex, modelEnum);
+    extraEntries.push({ stepIndex, event: requestEvent(checkpoint, {
       id: providerRequestId || [conversationId, 'compact', stepIndex].join(':'),
       index: stepIndex, stepIndex, conversationId, timestampMs: timestampMs ?? null,
       model: checkpoint.modelName || modelEntry?.generation.modelName || '', role: 'compact',
     }) });
   }
-  if (!compactEntries.length) return entries.map(entry => entry.event);
+  for (const stepRequest of stepRequests) {
+    const { stepIndex, providerRequestId, modelEnum, timestampMs } = stepRequest;
+    if (!providerRequestId || requestIds.has(providerRequestId)) continue;
+    requestIds.add(providerRequestId);
 
-  const ordered = [...entries, ...compactEntries].sort((a, b) =>
+    const modelEntry = resolveModel(stepIndex, modelEnum);
+    extraEntries.push({ stepIndex, event: requestEvent(stepRequest, {
+      id: providerRequestId,
+      index: stepIndex, stepIndex, conversationId, timestampMs: timestampMs ?? null,
+      model: stepRequest.modelName || modelEntry?.generation.modelName || '',
+      role: modelRole({ modelEnum }, executionModelEnum),
+    }) });
+  }
+  if (!extraEntries.length) return entries.map(entry => entry.event);
+
+  const ordered = [...entries, ...extraEntries].sort((a, b) =>
     (a.stepIndex ?? a.event.index) - (b.stepIndex ?? b.event.index));
   // Untimed requests stay beside the preceding timed request in step order.
   let sortTime = 0;
@@ -214,8 +235,8 @@ function buildSessionReport(dbData, meta = {}, now = Date.now(), { subagents = [
     cumulativeCache.outputTokens;
   cumulativeCache.hitPercent = hitPercent(cumulativeCache.inputTokens, cumulativeCache.cacheReadTokens);
   const successful = requests.filter(request => !request.error);
-  const latestTtft = successful.findLast(request => request.role !== 'compact' || request.ttftMs != null);
-  const latestTps = successful.findLast(request => request.role !== 'compact' || request.tps != null);
+  const latestTtft = successful.findLast(request => request.stepIndex == null || request.ttftMs != null);
+  const latestTps = successful.findLast(request => request.stepIndex == null || request.tps != null);
   const priced = costs.filter(Number.isFinite);
   const mainPricedSum = priced.reduce((sum, cost) => sum + cost, 0);
   const mainEstimatedCostUsd = priced.length ? mainPricedSum : requests.length ? null : 0;
